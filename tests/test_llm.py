@@ -1715,6 +1715,98 @@ def test_cloud_catalog_gigachat_streams_without_stream_options():
 
 
 # ---------------------------------------------------------------------------
+# Test 58: an exhausted provider is parked, so later stages skip it
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_parks_quota_exhausted_provider():
+    entry = {
+        "name": "gigachat",
+        "base_url": "http://giga",
+        "model": "GigaChat-2",
+        "api_key": "key",
+        "keyless": False,
+        "reasoning": False,
+        "max_output_tokens": 8192,
+        "max_prompt_chars": 0,
+    }
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+        max_retries=2,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["gemini-key"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_catalog_providers", return_value=[entry]):
+        c = LLMClient(cfg)
+
+    hits = []
+
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kw):
+        hits.append(url)
+        if url == "http://x":
+            return _err_resp(
+                429,
+                body='{"error":{"code":429,"message":"You exceeded your current quota."}}',
+            )
+        return _make_stream_resp(_sse(["ok"], finish="stop"))
+
+    with patch.object(requests, "post", side_effect=mock):
+        first = c.generate("one", max_new_tokens=10)
+        second = c.generate("two", max_new_tokens=10)
+
+    assert first.content == "ok"
+    assert second.content == "ok"
+    assert hits.count("http://x") == 1, "second stage must not re-probe Gemini"
+    print("[OK] test_cloud_catalog_parks_quota_exhausted_provider")
+
+
+# ---------------------------------------------------------------------------
+# Test 59: a silent stream costs one read timeout, not one per retry
+# ---------------------------------------------------------------------------
+def test_timeout_moves_on_without_repeating_the_full_timeout():
+    c = _build_client(max_retries=3)
+    urls = []
+
+    def mock(url, **kw):
+        urls.append(url)
+        raise requests.exceptions.ReadTimeout("stream went silent")
+
+    with patch.object(requests, "post", side_effect=mock), \
+         patch("src.core.llm.time.sleep"):
+        with pytest.raises(RuntimeError):
+            c.generate("test", max_new_tokens=10)
+
+    assert len(urls) == 1, f"expected one attempt, got {len(urls)}"
+    assert c._providers[0].parked_until > 0
+    print("[OK] test_timeout_moves_on_without_repeating_the_full_timeout")
+
+
+# ---------------------------------------------------------------------------
+# Test 60: when everything is parked, the chain sweeps again
+# ---------------------------------------------------------------------------
+def test_all_parked_providers_are_probed_again():
+    c = _build_client(max_retries=1)
+    hits = []
+
+    def mock(url, **kw):
+        hits.append(url)
+        return _err_resp(
+            429, body='{"error":{"code":429,"message":"quota exceeded"}}'
+        )
+
+    with patch.object(requests, "post", side_effect=mock):
+        with pytest.raises(QuotaExhaustedError):
+            c.generate("one", max_new_tokens=10)
+        with pytest.raises(QuotaExhaustedError):
+            c.generate("two", max_new_tokens=10)
+
+    assert len(hits) == 2, "a fully parked chain must still issue a request"
+    print("[OK] test_all_parked_providers_are_probed_again")
+
+
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import src.core.llm as _llm
 

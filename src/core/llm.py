@@ -115,6 +115,11 @@ class _Provider:
     verify: object = True
     # GigaChat rejects / ignores OpenAI's stream_options field.
     supports_stream_options: bool = True
+    # ``time.monotonic()`` deadline until which the provider is skipped.
+    # Set when the endpoint reports an error that cannot recover within the
+    # run (quota exhausted, rejected key, silent stream), so later stages do
+    # not spend a round-trip on a provider that is already known to be down.
+    parked_until: float = 0.0
 
     def auth_headers(self) -> dict:
         """Headers for the next request, refreshing OAuth tokens as needed."""
@@ -347,6 +352,15 @@ class LLMClient:
     MAX_CONTINUATIONS = 4
     MAX_CONTINUATION_TOKENS = 28000
     MAX_BACKOFF_S = 60.0
+
+    # Provider parking. A stage takes 2-20 s on a healthy provider, so a
+    # round-trip spent on a dead one is pure latency: with six Gemini slots
+    # (three models x two keys) an exhausted quota added ~6 requests to every
+    # stage before GigaChat was even tried. Parking keeps the failure on the
+    # first stage only.
+    QUOTA_PARK_S = 1800.0
+    AUTH_PARK_S = 3600.0
+    TIMEOUT_PARK_S = 300.0
 
     def __init__(self, config: Optional[APIConfig] = None) -> None:
         self.config = config or APIConfig()
@@ -889,6 +903,14 @@ class LLMClient:
                 RuntimeError,
             ) as exc:
                 provider_failures.append(f"{provider.name} [{provider.model}]: {exc}")
+                # Remember the failure so the next stage starts below it.
+                # Quota exhaustion and rejected credentials are per-account,
+                # not per-prompt: retrying them costs seconds on every call
+                # and nothing else.
+                if isinstance(exc, QuotaExhaustedError):
+                    self._park(provider, self.QUOTA_PARK_S, "quota exhausted")
+                elif isinstance(exc, (LLMConfigError, ProviderAccessError)):
+                    self._park(provider, self.AUTH_PARK_S, type(exc).__name__)
                 if is_last:
                     detail = "\n".join(f"  - {f}" for f in provider_failures)
                     # Preserve the exception type (callers branch on it) while
@@ -907,9 +929,34 @@ class LLMClient:
 
         raise RuntimeError("No LLM providers configured")
 
+    def _park(self, provider: _Provider, seconds: float, reason: str) -> None:
+        """Skip ``provider`` for the next ``seconds`` (see the class constants)."""
+        provider.parked_until = time.monotonic() + seconds
+        print(
+            f"  [chain] parked {provider.name} [{provider.model}] "
+            f"for {int(seconds)} s ({reason})"
+        )
+
+    def _active_providers(self) -> list[_Provider]:
+        """Providers not parked by an earlier failure in this session."""
+        now = time.monotonic()
+        active = [p for p in self._providers if p.parked_until <= now]
+        if not active:
+            # Everything is parked. Fail over to a full sweep instead of
+            # raising before a single request: quotas reset, keys are fixed,
+            # and a dead run is worse than one extra probe.
+            for provider in self._providers:
+                provider.parked_until = 0.0
+            return list(self._providers)
+        return active
+
     def _ordered_providers(self) -> list[_Provider]:
         """
         Return the chain with the OVH models rotated by one position.
+
+        Providers parked after a quota/auth/timeout failure are removed: the
+        remaining stages must start where the previous one actually succeeded
+        instead of re-probing a known-dead endpoint.
 
         OVHcloud's anonymous tier allows 2 requests/minute per IP **per
         model**, so always starting at the same model wastes stages on a 429
@@ -917,7 +964,7 @@ class LLMClient:
         (a single endpoint with its own 45 s cooldown) stays first, and the
         keyed providers keep their configured priority.
         """
-        providers = list(self._providers)
+        providers = self._active_providers()
         ovh_indexes = [
             i for i, p in enumerate(providers) if p.name.startswith("ovh")
         ]
@@ -1065,10 +1112,17 @@ class LLMClient:
                     )
                 failures.append(str(exc))
             except requests.exceptions.Timeout:
-                self._log_status(attempt, "timeout")
+                # A read timeout means the stream went silent for the whole
+                # timeout window (300 s by default). Repeating that two more
+                # times costs 10+ minutes before the chain reaches a healthy
+                # provider, which is exactly what users see as "it hangs".
+                print(
+                    f"  [retry] Attempt {attempt}: API timeout - "
+                    "moving to the next provider"
+                )
                 failures.append("timeout")
-                if attempt < attempt_limit:
-                    time.sleep(self._backoff_delay(attempt, None))
+                self._park(provider, self.TIMEOUT_PARK_S, "read timeout")
+                break
             except Exception as exc:
                 self._log_status(attempt, f"error:{exc!r}")
                 failures.append(f"error:{exc!r}")

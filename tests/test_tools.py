@@ -129,6 +129,22 @@ class TestKubectlValidator:
         is_valid, error = KubectlValidator.validate_command("kubectl apply -f <<EOF")
         assert is_valid, error
 
+    def test_manifest_file_defers_namespace_to_the_file(self):
+        """`-f file.yaml` carries the namespace inside the manifest."""
+        for cmd in (
+            "kubectl apply -f limit-traffic-policy.yaml",
+            "kubectl delete -f limit-traffic-policy.yaml",
+            "kubectl apply --filename=networkpolicy.yaml",
+            "kubectl get -f limit-traffic-policy.yaml",
+        ):
+            is_valid, error = KubectlValidator.validate_command(cmd)
+            assert is_valid, f"{cmd}: {error}"
+
+    def test_plain_read_still_requires_namespace(self):
+        is_valid, error = KubectlValidator.validate_command("kubectl get pods")
+        assert not is_valid
+        assert "namespace" in error.lower()
+
     def test_namespace_flag_before_verb_must_be_production(self):
         is_valid, error = KubectlValidator.validate_command(
             "kubectl --namespace payments get pods"

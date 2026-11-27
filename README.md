@@ -190,7 +190,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
 â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
-â”œâ”€â”€ tests/                        # 106 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 110 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -325,6 +325,13 @@ Gemini answers `400 User location is not supported`). Key-gated tiers are
 skipped when their key is absent, while the keyless tiers always join — so
 configuring a single free key is valid, and a deploy with no keys still has a
 best-effort chain.
+
+A provider that fails for a reason that cannot recover mid-run is **parked**
+for the rest of the session: quota exhaustion for 30 min, a rejected key /
+retired model / region block for 60 min, a silent stream (read timeout) for
+5 min. The next stage then starts at the provider that actually worked instead
+of re-probing six dead Gemini slots before reaching GigaChat. A parked chain
+is never a dead end: if every provider is parked, the client sweeps them again.
 
 ### Free cloud catalog — the recommended fix
 
@@ -470,12 +477,12 @@ pytest tests/ -v
 
 | Suite | Coverage | Tests |
 |-------|----------|-------|
-| `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs), SMART validators, per-stage dispatch | 24 |
+| `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs, manifest files), SMART validators, per-stage dispatch | 26 |
 | `test_renderer.py` | Jinja2 rendering, context injection, sanitizer | 5 |
 | `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, post-generation validation, CrewAI assembly | 20 |
-| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, diagnostics | 57 |
+| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, diagnostics | 60 |
 
-**106 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+**110 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
 stack; everything else runs on `requirements.txt`. The suite blanks
 `_resolve_env_key`, so a real key in `.env` never changes the expected chain.
 

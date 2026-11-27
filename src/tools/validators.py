@@ -169,9 +169,11 @@ class KubectlValidator:
         if verb not in cls.VALID_COMMANDS:
             return False, f"Unknown kubectl verb: {verb}"
 
-        # A heredoc/manifest apply carries its namespace inside metadata, so
-        # the command line legitimately has no --namespace flag.
-        if verb == "apply" and ("<<EOF" in cmd or "-f -" in cmd):
+        # A manifest-driven command (`-f file.yaml`, `-f -`, heredoc) takes
+        # the namespace from the object metadata, so the command line
+        # legitimately has no --namespace flag. Requiring one here flagged
+        # valid `kubectl apply -f limit-traffic-policy.yaml` lines.
+        if cls._namespace_from_manifest(verb, cmd):
             return True, ""
 
         match = re.search(r"(?<![\w-])(?:--namespace|-n)[= ]+([\w.-]+)", cmd)
@@ -183,6 +185,19 @@ class KubectlValidator:
             return False, f"Namespace must be 'production', got '{namespace}'"
 
         return True, ""
+
+    # Verbs whose target namespace lives in the manifest they are given.
+    MANIFEST_VERBS = {"apply", "create", "replace", "delete", "get"}
+
+    @classmethod
+    def _namespace_from_manifest(cls, verb: str, cmd: str) -> bool:
+        """True when the namespace comes from a manifest, not the CLI."""
+        if verb not in cls.MANIFEST_VERBS:
+            return False
+        if "<<EOF" in cmd:
+            return True
+        match = re.search(r"(?<![\w-])(?:-f|--filename)(?:[= ]+)(\S+)", cmd)
+        return bool(match)
 
     @classmethod
     def extract_commands(cls, text: str) -> list[str]:
