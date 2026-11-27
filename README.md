@@ -390,6 +390,15 @@ and TLS is signed by the **Russian Trusted Root CA**, which is not in
 the `verify` path for GigaChat calls only. (If the CA is installed OS-wide,
 set `GIGACHAT_VERIFY_SSL=false`.)
 
+Verify the credential without starting the app:
+
+```bash
+python tools/check_gigachat.py
+# [1/2] OAuth token OK (… chars, 1.2s)
+# [2/2] chat OK (1.8s, finish_reason=stop)
+# reply: OK
+```
+
 > **Why not rely on the keyless tiers alone?** They are genuinely free and
 > need no account, but their quotas are **per IP** and Streamlit Cloud shares
 > egress IPs across many apps. OVHcloud allows 2 requests/minute/IP **per
