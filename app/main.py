@@ -18,8 +18,9 @@ from pathlib import Path
 # Build marker: bump when shipping deploy-relevant changes. Visible in the
 # sidebar so it is immediately obvious whether the deployed code is current.
 APP_BUILD = (
-    "free-cloud-catalog v3 — Gemini → keyed free tiers (incl. GigaChat RU) → "
-    "keyless (auto-compacted) → FreeLLMAPI → extras → fallback"
+    "free-cloud-catalog v4 — Gemini → keyed free tiers (incl. GigaChat RU) → "
+    "keyless (auto-compacted) → FreeLLMAPI → extras → fallback; "
+    "post-stage schema validators"
 )
 
 # Ensure the project root is importable regardless of launch directory
@@ -454,11 +455,27 @@ def render_results() -> None:
         for sr in results:
             icon = STAGE_ICONS[sr.stage_index][1]
             short = sr.stage_name.replace("stage_", "").replace("_", " ").title()
+            # Schema verdict from the post-generation validator (stages 1/4/6).
+            badge = ""
+            if sr.validation_ok is True:
+                badge = " · ✅ schema OK"
+            elif sr.validation_ok is False:
+                badge = f" · ⚠️ {len(sr.validation_errors)} schema issue(s)"
             with st.expander(
-                f"{icon} {short} — {_duration_seconds(sr)} · {sr.token_count} tokens",
+                f"{icon} {short} — {_duration_seconds(sr)} · {sr.token_count} tokens{badge}",
                 expanded=sr.stage_index == len(results) - 1,
             ):
                 st.markdown(sr.output)
+                if sr.validation_ok is False and sr.validator_name:
+                    st.warning(
+                        f"**{sr.validator_name}** flagged "
+                        f"{len(sr.validation_errors)} issue(s) in this artifact. "
+                        "The run continues — the text above is still usable.",
+                        icon="⚠️",
+                    )
+                    st.caption(
+                        "\n".join(f"- `{err}`" for err in sr.validation_errors[:6])
+                    )
 
     # Final consolidated report + export once finished
     if result is not None and not st.session_state.is_running:

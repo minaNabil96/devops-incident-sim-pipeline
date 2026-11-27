@@ -35,6 +35,11 @@ Generate a complete post-mortem report with these sections:
 
 7. Action Items — exactly {{action_items_count}} SMART items (table with ID, Description, Owner, Priority, Due Date)
 
+   The table MUST have the header row
+   `| ID | Description | Owner | Priority | Due Date |` and one row per item.
+   - Description starts with an imperative verb (Implement, Deploy, Harden, Automate, …).
+   - Due Date uses the ISO format YYYY-MM-DD (for example 2024-06-07).
+
 8. Lessons Learned:
    - What went well
    - What to improve

@@ -23,6 +23,21 @@ from src.core.llm import (
 
 
 @pytest.fixture(autouse=True)
+def _isolated_credentials(monkeypatch):
+    """
+    Keep a developer's real .env out of the suite.
+
+    Catalog tests resolve provider keys through ``_resolve_env_key``, so a
+    real GIGACHAT_AUTHORIZATION_KEY / GROQ_API_KEY sitting in .env would add
+    providers and break the exact chain assertions. Tests that need a key
+    patch this resolver explicitly inside the test.
+    """
+    monkeypatch.setattr(
+        "src.config.settings._resolve_env_key", lambda name: ""
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_cloud_catalog(request, monkeypatch):
     """
     Keep the deterministic HTTP tests free of the keyless cloud tier.
@@ -724,7 +739,8 @@ def test_gemini_model_chain_falls_through():
         timeout_s=5,
         enable_fallback=False,
     )
-    c = LLMClient(cfg)
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]):
+        c = LLMClient(cfg)
     with patch.object(requests, "post", side_effect=mock):
         r = c.generate("test", max_new_tokens=100)
 

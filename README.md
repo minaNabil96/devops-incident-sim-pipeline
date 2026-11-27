@@ -158,7 +158,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 | **Role Switching** | 7 distinct personas (Architect â†’ Writer), each with domain-specific instructions and constraints |
 | **Chain of Prompts** | Sequential Jinja2 rendering: `Prompt_N = render(stage_N, params, prior_outputs)` |
 | **Token Budgeting** | Stages 0/3/6 = 3000 tokens; stages 1/2/4/5 = 1500 tokens |
-| **Schema Enforcement** | Constraint repetition (3Ã—) in templates + post-hoc validation tools |
+| **Schema Enforcement** | Constraint repetition (3Ã—) in templates + deterministic post-generation validators: `AlertmanagerValidator` (stage 1), `KubectlValidator` (stage 4), `SMARTValidator` (stage 6). Verdicts land on `StageResult` and in the UI; failures never abort a run |
 | **Sanitization** | `re.sub(r'<think>.*?</think>', '', output, flags=re.DOTALL)` |
 
 ---
@@ -190,7 +190,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
 â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
-â”œâ”€â”€ tests/                        # 89 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 106 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -470,13 +470,14 @@ pytest tests/ -v
 
 | Suite | Coverage | Tests |
 |-------|----------|-------|
-| `test_tools.py` | Alertmanager JSON, kubectl, SMART validators | 12 |
+| `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs), SMART validators, per-stage dispatch | 24 |
 | `test_renderer.py` | Jinja2 rendering, context injection, sanitizer | 5 |
-| `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, CrewAI assembly | 15 |
+| `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, post-generation validation, CrewAI assembly | 20 |
 | `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, diagnostics | 57 |
 
-**89 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
-stack; everything else runs on `requirements.txt`.
+**106 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+stack; everything else runs on `requirements.txt`. The suite blanks
+`_resolve_env_key`, so a real key in `.env` never changes the expected chain.
 
 ---
 

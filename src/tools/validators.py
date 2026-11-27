@@ -9,7 +9,31 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Optional
+
+# Models routinely wrap JSON in ```json ... ``` even when told not to; the
+# fence is presentation, not payload, so it is stripped before parsing.
+_FENCED_BLOCK = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.DOTALL)
+
+# Markdown table separator: |----|:----:| etc. (the header sits above it).
+_TABLE_SEPARATOR = re.compile(r"^:?-{2,}:?$")
+
+# Column labels used to recognise a header row that was not preceded by a
+# separator (models sometimes drop the separator line).
+_TABLE_HEADER_CELLS = {
+    "id",
+    "description",
+    "owner",
+    "priority",
+    "due date",
+    "due_date",
+}
+
+
+def _strip_code_fences(text: str) -> str:
+    """Return the payload of the first fenced block, or the text unchanged."""
+    match = _FENCED_BLOCK.search(text)
+    return (match.group(1) if match else text).strip()
 
 
 class AlertmanagerValidator:
@@ -36,7 +60,7 @@ class AlertmanagerValidator:
         errors: list[str] = []
 
         try:
-            data = json.loads(json_str)
+            data = json.loads(_strip_code_fences(json_str))
         except json.JSONDecodeError as e:
             return False, [f"Invalid JSON: {e}"]
 
@@ -49,11 +73,29 @@ class AlertmanagerValidator:
                     f"expected {expected_type.__name__}, got {type(data[field]).__name__}"
                 )
 
-        # Validate namespace consistency
-        if "commonLabels" in data:
-            ns = data["commonLabels"].get("namespace")
-            if ns != "production":
-                errors.append(f"Namespace must be 'production', got '{ns}'")
+        # Validate namespace consistency. Alertmanager's commonLabels only
+        # carries labels shared by every alert, so a valid artifact may keep
+        # the namespace on each alert instead; accept either placement.
+        namespace_ok = False
+        common = data.get("commonLabels")
+        if isinstance(common, dict) and common.get("namespace") == "production":
+            namespace_ok = True
+
+        alerts = data.get("alerts")
+        if not namespace_ok and isinstance(alerts, list) and alerts:
+            alert_labels = [
+                alert.get("labels")
+                for alert in alerts
+                if isinstance(alert, dict) and isinstance(alert.get("labels"), dict)
+            ]
+            namespace_ok = bool(alert_labels) and all(
+                labels.get("namespace") == "production" for labels in alert_labels
+            )
+        if not namespace_ok:
+            errors.append(
+                "Namespace must be 'production' in commonLabels or in every "
+                "alert's labels"
+            )
 
         # Validate alerts array
         if "alerts" in data and isinstance(data["alerts"], list):
@@ -70,8 +112,23 @@ class KubectlValidator:
     """Validate kubectl command syntax."""
 
     VALID_COMMANDS = {
-        "get", "describe", "logs", "exec", "apply", "delete",
-        "scale", "patch", "rollout", "top", "port-forward", "cp",
+        "annotate", "api-resources", "api-versions", "apply", "attach",
+        "auth", "autoscale", "certificate", "cluster-info", "completion",
+        "config", "cordon", "cp", "create", "debug", "delete", "describe",
+        "diff", "drain", "edit", "events", "exec", "explain", "expose",
+        "get", "label", "logs", "patch", "port-forward", "proxy", "replace",
+        "rollout", "run", "scale", "set", "taint", "top", "uncordon",
+        "wait",
+    }
+
+    # Global flags that consume the following token as their value. They may
+    # legally appear before the verb (`kubectl --namespace production get
+    # pods`), which the old positional parser rejected as an unknown verb.
+    GLOBAL_FLAGS_WITH_VALUE = {
+        "--namespace", "-n", "--context", "--kubeconfig", "-o", "--output",
+        "--cluster", "--user", "--request-timeout", "--token", "--as",
+        "--as-group", "--cache-dir", "--certificate-authority",
+        "--client-certificate", "--client-key", "--server", "-s",
     }
 
     @classmethod
@@ -86,21 +143,44 @@ class KubectlValidator:
         if not cmd.startswith("kubectl"):
             return False, "Command must start with 'kubectl'"
 
-        parts = cmd.split()
-        if len(parts) < 2:
+        # Only the first stage of a pipeline starts with kubectl; later
+        # stages (`| xargs -I{} kubectl ...`) are arguments, not the verb.
+        head = cmd.split("|", 1)[0].strip()
+        tokens = head.split()
+        if len(tokens) < 2:
             return False, "Command too short"
 
-        verb = parts[1]
+        # Walk past leading global flags to reach the real verb.
+        index = 1
+        while index < len(tokens):
+            token = tokens[index]
+            if token in cls.GLOBAL_FLAGS_WITH_VALUE:
+                index += 2
+                continue
+            if token.startswith("-"):
+                index += 1
+                continue
+            break
+
+        if index >= len(tokens):
+            return False, "Missing kubectl verb"
+
+        verb = tokens[index]
         if verb not in cls.VALID_COMMANDS:
             return False, f"Unknown kubectl verb: {verb}"
 
-        # Check for namespace flag
-        if "--namespace" not in cmd and "-n" not in cmd:
+        # A heredoc/manifest apply carries its namespace inside metadata, so
+        # the command line legitimately has no --namespace flag.
+        if verb == "apply" and ("<<EOF" in cmd or "-f -" in cmd):
+            return True, ""
+
+        match = re.search(r"(?<![\w-])(?:--namespace|-n)[= ]+([\w.-]+)", cmd)
+        if not match:
             return False, "Missing --namespace or -n flag"
 
-        # Check for production namespace
-        if "production" not in cmd:
-            return False, "Namespace must be 'production'"
+        namespace = match.group(1)
+        if namespace != "production":
+            return False, f"Namespace must be 'production', got '{namespace}'"
 
         return True, ""
 
@@ -111,7 +191,9 @@ class KubectlValidator:
         matches = re.findall(pattern, text, re.DOTALL)
         commands: list[str] = []
         for match in matches:
-            for line in match.split("\n"):
+            # Join shell line continuations so a multi-line exec is one command.
+            joined = re.sub(r"\\\s*\n\s*", " ", match)
+            for line in joined.split("\n"):
                 line = line.strip()
                 if line.startswith("kubectl"):
                     commands.append(line)
@@ -121,7 +203,63 @@ class KubectlValidator:
 class SMARTValidator:
     """Validate SMART action item criteria."""
 
-    ACTION_VERBS = {"implement", "add", "create", "deploy", "configure", "enable", "scale", "fix", "migrate", "upgrade"}
+    # Imperative task verbs. The original list was too narrow and flagged
+    # legitimate items ("Enhance…", "Develop…", "Refactor…"), which made the
+    # validator unusable as a real gate.
+    ACTION_VERBS = {
+        "adopt",
+        "add",
+        "alert",
+        "analyze",
+        "audit",
+        "automate",
+        "build",
+        "configure",
+        "conduct",
+        "create",
+        "define",
+        "deploy",
+        "design",
+        "develop",
+        "document",
+        "eliminate",
+        "enable",
+        "enhance",
+        "establish",
+        "evaluate",
+        "expand",
+        "extend",
+        "fix",
+        "harden",
+        "implement",
+        "improve",
+        "instrument",
+        "integrate",
+        "introduce",
+        "isolate",
+        "migrate",
+        "monitor",
+        "optimize",
+        "patch",
+        "plan",
+        "reduce",
+        "refactor",
+        "remove",
+        "replace",
+        "restrict",
+        "review",
+        "rotate",
+        "run",
+        "scale",
+        "schedule",
+        "test",
+        "train",
+        "tune",
+        "update",
+        "upgrade",
+        "validate",
+        "write",
+    }
 
     @classmethod
     def validate_item(cls, item: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -152,23 +290,99 @@ class SMARTValidator:
     @classmethod
     def parse_table(cls, text: str) -> list[dict[str, Any]]:
         """
-        Parse SMART action items from a markdown table.
+        Parse SMART action items from markdown tables.
 
-        Expects columns: ID | Description | Owner | Priority | Due Date
+        A post-mortem can contain several tables; only the one with the
+        ID/Description/Owner/Priority/Due Date columns yields items. Header
+        and separator rows are skipped per table, not just for the first one
+        (previously every subsequent table injected its header as data).
         """
-        items: list[dict[str, Any]] = []
-        lines = [l.strip() for l in text.splitlines() if l.strip().startswith("|")]
+        rows = [
+            [cell.strip() for cell in line.strip().strip("|").split("|")]
+            for line in text.splitlines()
+            if line.strip().startswith("|")
+        ]
 
-        for line in lines[2:]:  # skip header + separator
-            cells = [c.strip() for c in line.strip("|").split("|")]
-            if len(cells) >= 5:
-                items.append(
-                    {
-                        "id": cells[0],
-                        "description": cells[1],
-                        "owner": cells[2],
-                        "priority": cells[3],
-                        "due_date": cells[4],
-                    }
-                )
+        skip: set[int] = set()
+        for index, cells in enumerate(rows):
+            if not any(cells):
+                continue
+            if all(_TABLE_SEPARATOR.match(cell) for cell in cells if cell):
+                skip.add(index)
+                previous = index - 1
+                if previous >= 0 and previous not in skip:
+                    if any(
+                        cell.lower() in _TABLE_HEADER_CELLS
+                        for cell in rows[previous]
+                    ):
+                        skip.add(previous)
+
+        items: list[dict[str, Any]] = []
+        for index, cells in enumerate(rows):
+            if index in skip or len(cells) < 5:
+                continue
+            # Fallback guard: a header row without a separator above it.
+            if (
+                cells[0].lower() == "id"
+                and cells[1].lower().startswith("description")
+            ):
+                continue
+            items.append(
+                {
+                    "id": cells[0],
+                    "description": cells[1],
+                    "owner": cells[2],
+                    "priority": cells[3],
+                    "due_date": cells[4],
+                }
+            )
         return items
+
+
+# ---------------------------------------------------------------------------
+# Stage dispatch: which validator runs after which pipeline stage
+# ---------------------------------------------------------------------------
+STAGE_VALIDATORS = {
+    1: "AlertmanagerValidator",
+    4: "KubectlValidator",
+    6: "SMARTValidator",
+}
+
+
+def validate_stage_output(
+    stage_index: int, text: str
+) -> tuple[str, Optional[bool], list[str]]:
+    """
+    Run the validator attached to a pipeline stage.
+
+    Returns ``(validator_name, is_valid, errors)``. Stages without a validator
+    return ``("", None, [])``. The result is advisory: it is recorded and
+    surfaced in the UI, but it never aborts a run.
+    """
+    if stage_index == 1:
+        is_valid, errors = AlertmanagerValidator.validate(text)
+        return "AlertmanagerValidator", is_valid, errors
+
+    if stage_index == 4:
+        commands = KubectlValidator.extract_commands(text)
+        if not commands:
+            return "KubectlValidator", False, ["no kubectl commands found"]
+        errors = []
+        for command in commands:
+            ok, error = KubectlValidator.validate_command(command)
+            if not ok:
+                errors.append(f"{command}: {error}")
+        return "KubectlValidator", not errors, errors
+
+    if stage_index == 6:
+        items = SMARTValidator.parse_table(text)
+        if not items:
+            return "SMARTValidator", False, ["no SMART action-item table found"]
+        errors = []
+        for item in items:
+            ok, item_errors = SMARTValidator.validate_item(item)
+            if not ok:
+                errors.append(f"{item.get('id', '?')}: {'; '.join(item_errors)}")
+        return "SMARTValidator", not errors, errors
+
+    return "", None, []

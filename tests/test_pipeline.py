@@ -128,6 +128,88 @@ class TestSREIncidentPipeline:
         assert len(crew.tasks) == 7
 
 
+class TestStageValidation:
+    """The post-generation schema check runs on stages 1/4/6 (thesis §3.5)."""
+
+    ALERT_JSON = (
+        '{"version":"4","groupKey":"k","status":"firing","receiver":"r",'
+        '"groupLabels":{},"commonLabels":{"namespace":"production"},'
+        '"alerts":[{"status":"firing","labels":{"namespace":"production"}}]}'
+    )
+
+    def test_stage_1_validation_passes_and_is_recorded(self, simulation_params):
+        mock_llm = MagicMock()
+        mock_llm.generate.return_value = MagicMock(
+            content=self.ALERT_JSON, tokens_used=10
+        )
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        result = pipeline.run_stage(1, simulation_params)
+
+        assert result.validator_name == "AlertmanagerValidator"
+        assert result.validation_ok is True
+        assert result.validation_errors == []
+
+    def test_stage_1_validation_failure_does_not_abort(self, simulation_params):
+        """A bare alert list is flagged, but the run still succeeds."""
+        mock_llm = MagicMock()
+        mock_llm.generate.return_value = MagicMock(
+            content='{"alerts": [{"labels": {"namespace": "production"}}]}',
+            tokens_used=10,
+        )
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        result = pipeline.run_stage(1, simulation_params)
+
+        assert result.validation_ok is False
+        assert any("version" in error for error in result.validation_errors)
+        assert pipeline.context["output_stage_1"] == result.output
+
+    def test_stage_6_smart_validation(self, simulation_params):
+        table = (
+            "| ID | Description | Owner | Priority | Due Date |\n"
+            "|----|-------------|-------|----------|----------|\n"
+            "| PCI-1 | Implement circuit breaker | Platform Team | P0 | 2024-06-07 |\n"
+        )
+        mock_llm = MagicMock()
+        mock_llm.generate.return_value = MagicMock(content=table, tokens_used=10)
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        result = pipeline.run_stage(6, simulation_params)
+
+        assert result.validator_name == "SMARTValidator"
+        assert result.validation_ok is True, result.validation_errors
+
+    def test_stages_without_validator_record_none(self, simulation_params):
+        mock_llm = MagicMock()
+        mock_llm.generate.return_value = MagicMock(content="plain text", tokens_used=5)
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        result = pipeline.run_stage(0, simulation_params)
+
+        assert result.validator_name == ""
+        assert result.validation_ok is None
+
+    def test_resume_path_validates_disk_output(self, simulation_params, tmp_path, monkeypatch):
+        """A resumed stage is validated too — no API call, same verdict."""
+        from src.pipeline import SREIncidentPipeline as Pipeline
+
+        mock_llm = MagicMock()
+        pipeline = Pipeline(llm_client=mock_llm)
+        monkeypatch.setattr(
+            Pipeline, "_stage_file", lambda self, name: tmp_path / f"{name}.txt"
+        )
+        (tmp_path / "stage_1_alert.txt").write_text(
+            self.ALERT_JSON, encoding="utf-8"
+        )
+
+        result = pipeline.run_stage(1, simulation_params, resume=True)
+
+        assert mock_llm.generate.call_count == 0
+        assert result.validation_ok is True
+        assert result.validator_name == "AlertmanagerValidator"
+
+
 class TestRevealGuard:
     """Tests for the hidden-cause reveal-guard (stages 0-2)."""
 

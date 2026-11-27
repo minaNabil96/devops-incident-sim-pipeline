@@ -26,6 +26,7 @@ from src.config.settings import PROJECT_ROOT
 from src.core.llm import LLMClient
 from src.core.renderer import TemplateRenderer
 from src.tasks.definitions import TASK_REGISTRY
+from src.tools.validators import validate_stage_output
 
 # Default hidden cause matching Paper Table 4.1 (SPbETU 2026)
 DEFAULT_HIDDEN_CAUSE = (
@@ -45,6 +46,11 @@ class StageResult:
     output: str
     execution_time_s: float
     token_count: int
+    # Programmatic schema check run after generation (stages 1/4/6 only).
+    # Advisory: a failure is reported, never fatal.
+    validator_name: str = ""
+    validation_ok: Optional[bool] = None
+    validation_errors: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -218,6 +224,27 @@ class SREIncidentPipeline:
                         return phrase
         return None
 
+    def _validate_stage(
+        self, stage_index: int, content: str
+    ) -> tuple[str, Optional[bool], list[str]]:
+        """
+        Run the schema validator attached to this stage and log the verdict.
+
+        Advisory by design: a non-conforming artifact (a model that ignored
+        the schema constraint) is reported to the console and the UI, but it
+        never aborts the simulation.
+        """
+        name, ok, errors = validate_stage_output(stage_index, content)
+        if name:
+            status = "PASS" if ok else f"FAIL ({len(errors)} issue(s))"
+            print(f"  [validator] Stage {stage_index} {name}: {status}", flush=True)
+            if not ok:
+                for issue in errors[:3]:
+                    print(f"    - {issue}", flush=True)
+                if len(errors) > 3:
+                    print(f"    - … {len(errors) - 3} more", flush=True)
+        return name, ok, errors
+
     def run_stage(
         self,
         stage_index: int,
@@ -252,12 +279,18 @@ class SREIncidentPipeline:
                 content = disk_file.read_text(encoding="utf-8")
                 self.context[f"output_stage_{stage_index}"] = content
                 elapsed = time.time() - start_time
+                validator_name, validation_ok, validation_errors = (
+                    self._validate_stage(stage_index, content)
+                )
                 result = StageResult(
                     stage_index=stage_index,
                     stage_name=stage_name,
                     output=content,
                     execution_time_s=elapsed,
                     token_count=0,
+                    validator_name=validator_name,
+                    validation_ok=validation_ok,
+                    validation_errors=validation_errors,
                 )
                 if self.on_stage_complete:
                     self.on_stage_complete(result)
@@ -350,12 +383,19 @@ class SREIncidentPipeline:
 
         elapsed = time.time() - start_time
 
+        validator_name, validation_ok, validation_errors = self._validate_stage(
+            stage_index, response.content
+        )
+
         result = StageResult(
             stage_index=stage_index,
             stage_name=stage_name,
             output=response.content,
             execution_time_s=elapsed,
             token_count=response.tokens_used,
+            validator_name=validator_name,
+            validation_ok=validation_ok,
+            validation_errors=validation_errors,
         )
 
         if self.on_stage_complete:

@@ -12,6 +12,12 @@ Number of alerts: {{alert_count | default("1")}}
 
 INSTRUCTIONS:
 - Mirror the EXACT schema and field names used by {{monitoring_tools}}
+- Return the Alertmanager v4 webhook notification envelope, NOT a bare list of alerts.
+  The top-level object MUST contain every one of these keys:
+  "version", "groupKey", "status", "receiver", "groupLabels",
+  "commonLabels", "externalURL", "alerts".
+- Every entry in "alerts" MUST contain "status", "labels", "annotations",
+  "startsAt", "endsAt" and "generatorURL".
 - Include realistic labels, annotations, timestamps, and generator URLs
 - If alert_count > 1, simulate an alert storm with escalating severity
 - Also provide a human-readable PagerDuty-style notification summary
