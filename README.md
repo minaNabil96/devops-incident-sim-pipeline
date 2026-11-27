@@ -190,7 +190,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
 â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
-â”œâ”€â”€ tests/                        # 110 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 113 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -466,6 +466,24 @@ The deployed Streamlit app exposes the same check under
 Keyless tiers are skipped by the probe by default (a probe would consume their
 small per-IP allowance); pass `--keyless` to include them.
 
+### Comparing prompt languages
+
+`src/prompts/ru/` holds a Russian translation of the seven templates.
+`tools/locale_experiment.py` runs the whole chain in one language against one
+model (the provider list is cut to GigaChat, so a run cannot silently fall back
+to another model), and `tools/score_locale.py` / `tools/compare_locales.py`
+score the saved outputs against the structural criteria the thesis uses:
+
+```bash
+python tools/locale_experiment.py --locale ru --model GigaChat-2
+python tools/locale_experiment.py --locale en --model GigaChat-2 --cause-to-stage4
+python tools/compare_locales.py
+```
+
+`--cause-to-stage4` appends the trainer's answer key to the remediation prompt:
+stage 3 is forbidden to name the cause, so without it stage 4 inherits a
+suspicion and tends to keep investigating instead of fixing.
+
 
 ---
 
@@ -478,11 +496,11 @@ pytest tests/ -v
 | Suite | Coverage | Tests |
 |-------|----------|-------|
 | `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs, manifest files), SMART validators, per-stage dispatch | 26 |
-| `test_renderer.py` | Jinja2 rendering, context injection, sanitizer | 5 |
+| `test_renderer.py` | Jinja2 rendering (EN + RU sets), context injection, sanitizer | 7 |
 | `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, post-generation validation, CrewAI assembly | 20 |
 | `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, diagnostics | 60 |
 
-**110 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+**113 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
 stack; everything else runs on `requirements.txt`. The suite blanks
 `_resolve_env_key`, so a real key in `.env` never changes the expected chain.
 

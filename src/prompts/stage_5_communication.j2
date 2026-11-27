@@ -26,7 +26,7 @@ Generate THREE separate messages:
 [EXECUTIVE LEADERSHIP] — SMS/Executive Slack
 - Bullet-point summary only
 - Current status, business impact, estimated resolution
-- Max {{ (max_words | int) // 1.5 | int }} words
+- Max {{ (max_words | int) * 2 // 3 }} words
 {% else %}
 Generate ONE message for {{audience_type}} audience via {{communication_channel}}.
 {% endif %}

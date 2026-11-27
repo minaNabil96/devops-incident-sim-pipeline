@@ -44,3 +44,37 @@ class TestTemplateRenderer:
 
         LLMClient._strip_reasoning("<think>internal</think>visible")
         mock_sub.assert_called_once()
+
+
+class TestRussianTemplates:
+    """The ru/ prompt set must render cleanly before it can be compared."""
+
+    STAGES = [
+        "stage_0_scenario",
+        "stage_1_alert",
+        "stage_2_triage",
+        "stage_3_rca",
+        "stage_4_remediation",
+        "stage_5_communication",
+        "stage_6_postmortem",
+    ]
+
+    def test_all_russian_templates_render(self, simulation_params):
+        """Every ru/ template renders with the default parameters."""
+        for index, name in enumerate(self.STAGES):
+            prior = {
+                f"output_stage_{i}": f"выход этапа {i}" for i in range(index)
+            }
+            output = TemplateRenderer.render(f"ru/{name}", simulation_params, prior)
+            assert len(output) > 500, f"{name} rendered only {len(output)} chars"
+            assert "{{" not in output and "{%" not in output, name
+
+    def test_control_parameters_are_localised(self, simulation_params):
+        """English control values must not leak into a Russian prompt."""
+        prior = {f"output_stage_{i}": "x" for i in range(5)}
+        output = TemplateRenderer.render(
+            "ru/stage_5_communication", simulation_params, prior
+        )
+        assert "сократический" not in output  # triage-only wording
+        assert "ТЕХНИЧЕСКАЯ КОМАНДА" in output
+        assert "БИЗНЕС-ЗАКАЗЧИКИ" in output

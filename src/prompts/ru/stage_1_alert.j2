@@ -1,0 +1,29 @@
+Ты — {{monitoring_persona | default("симулятор системы мониторинга")}}. Текст аннотаций — на русском языке, ключи JSON — строго по схеме Alertmanager.
+
+На основе сценария ниже сформируй реалистичное оповещение.
+
+КОНТЕКСТ СЦЕНАРИЯ:
+{{output_stage_0}}
+
+Триггер оповещения: {{incident_trigger}}
+Критичность: {{severity_level}}
+Бизнес-контекст: {{business_context}}
+Количество оповещений: {{alert_count | default("1")}}
+
+ИНСТРУКЦИИ:
+- Используй РОВНО ту схему и те имена полей, что применяет {{monitoring_tools}}.
+- Верни конверт вебхука Alertmanager v4, а НЕ простой список оповещений.
+  Объект верхнего уровня ОБЯЗАН содержать все перечисленные ключи:
+  "version", "groupKey", "status", "receiver", "groupLabels",
+  "commonLabels", "externalURL", "alerts".
+- Каждый элемент массива "alerts" ОБЯЗАН содержать "status", "labels",
+  "annotations", "startsAt", "endsAt" и "generatorURL".
+- Добавь реалистичные метки, аннотации, отметки времени и generatorURL.
+- Если alert_count > 1, сымитируй шторм оповещений с ростом критичности.
+- Дополнительно дай краткое человекочитаемое уведомление в стиле PagerDuty (на русском языке).
+- Все пространства имён Kubernetes в метках ДОЛЖНЫ быть ровно "production" (не securebank-prod и не любые другие).
+- Выведи ТОЛЬКО один JSON-объект в точной схеме Alertmanager. НЕ выводи YAML Prometheus и НЕ выводи JSON PagerDuty.
+- Метка "namespace" в JSON ДОЛЖНА быть ровно "production" (не "payments" и не другое значение).
+- JSON должен быть полностью закрыт и синтаксически валиден.
+
+Формат: {{output_format | default("JSON (схема Alertmanager)")}}
