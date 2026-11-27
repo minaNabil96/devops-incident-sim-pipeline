@@ -189,10 +189,15 @@ def score(run_dir: Path) -> dict:
     )
 
     # A remediation stage that only reads (get/describe/logs/exec) has drifted
-    # back into diagnostics: the run then never reaches a fix.
+    # back into diagnostics: the run then never reaches a fix. Count writes
+    # case-insensitively and include non-kubectl mutations (redis-cli CONFIG
+    # SET, helm rollback), or a valid fix looks read-only.
     mutating = re.compile(
-        r"\bkubectl\b[^\n#]*?\b(?:apply|patch|scale|set|rollout|delete|edit|"
-        r"annotate|label|cordon|drain|create|replace)\b"
+        r"\bkubectl\b[^\n#]*\b(?:apply|patch|scale|set|rollout|delete|edit|"
+        r"annotate|label|cordon|drain|create|replace|expose|autoscale)\b"
+        r"|\b(?:redis-cli\b[^\n#]*\b(?:config\s+set|flushall|flushdb|shutdown)"
+        r"|iptables|sysctl\s+-w|helm\s+(?:upgrade|install|rollback))\b",
+        re.I,
     )
     changing = [c for c in commands if mutating.search(c)]
     checks["remediation: mutates"] = (
