@@ -10,13 +10,17 @@ Provides an interactive UI for trainees to:
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 from pathlib import Path
 
 # Build marker: bump when shipping deploy-relevant changes. Visible in the
 # sidebar so it is immediately obvious whether the deployed code is current.
-APP_BUILD = "b6afd2ec — Gemini chain (3.8→3.7→3.6) + OrcaRouter fallback + reveal-guard"
+APP_BUILD = (
+    "free-cloud-catalog v2 — Gemini → keyed free tiers → keyless "
+    "(auto-compacted) → FreeLLMAPI → extras → fallback"
+)
 
 # Ensure the project root is importable regardless of launch directory
 # (Streamlit / standalone script runs insert their own dir into sys.path).
@@ -80,6 +84,68 @@ def init_session_state() -> None:
     st.session_state.setdefault("run_params", None)
     st.session_state.setdefault("run_params_ready", False)
     st.session_state.setdefault("run_error", None)
+    st.session_state.setdefault("provider_probe", None)
+
+
+# ---------------------------------------------------------------------------
+# Sidebar: provider health check
+# ---------------------------------------------------------------------------
+def render_provider_diagnostics() -> None:
+    """
+    On-demand provider health check.
+
+    A deployed app hides its server logs, so "the simulation failed" is hard
+    to diagnose. One tiny request per provider exposes the real reason: a bad
+    key (401), a geo/entitlement block (400/403), or an exhausted quota (429).
+    """
+    with st.sidebar.expander("🔌 Provider diagnostics"):
+        st.caption(
+            "Sends one tiny request to every configured provider and reports "
+            "the exact reason each one failed. Anonymous tiers are not probed."
+        )
+        st.caption(
+            "Tip: a free `GROQ_API_KEY` (200K tokens/day) is the most reliable "
+            "tier — add it under Settings → Secrets."
+        )
+        if st.button("Test providers", use_container_width=True, key="probe_btn"):
+            try:
+                from src.core.llm import LLMClient
+
+                with st.spinner("Probing providers…"):
+                    st.session_state.provider_probe = LLMClient().probe_providers()
+            except Exception as exc:  # noqa: BLE001 - never break the sidebar
+                st.session_state.provider_probe = [
+                    {
+                        "name": "configuration",
+                        "model": "-",
+                        "ok": False,
+                        "status": None,
+                        "detail": f"{type(exc).__name__}: {exc}",
+                    }
+                ]
+
+        probe = st.session_state.get("provider_probe")
+        if not probe:
+            return
+        for row in probe:
+            if row.get("skipped"):
+                st.markdown(
+                    f"➖ **{row['name']}** · `{row['model']}`  \n"
+                    f"<small>{html.escape(row['skipped'])}</small>",
+                    unsafe_allow_html=True,
+                )
+                continue
+            icon = "✅" if row.get("ok") else "❌"
+            line = f"{icon} **{row['name']}** · `{row['model']}`"
+            if not row.get("ok"):
+                status = row.get("status")
+                prefix = f"HTTP {status}: " if status else ""
+                detail = (row.get("detail") or "").replace("\n", " ")[:180]
+                # Provider bodies are untrusted text: escape before injecting HTML.
+                line += (
+                    f"  \n<small>{html.escape(prefix + detail)}</small>"
+                )
+            st.markdown(line, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -135,18 +201,30 @@ def render_sidebar() -> dict[str, Any]:
     )
 
     # Deployment diagnostic: makes it obvious whether the running app has the
-    # latest code (and which LLM chain is configured) without reading logs.
+    # latest code (and which providers are configured) without reading logs.
     try:
-        from src.config.settings import APIConfig, _resolve_fallback_api_key
+        from src.core.llm import describe_provider_chain
 
-        _cfg = APIConfig()
-        _chain = " → ".join(_cfg.gemini_model_chain)
-        if _cfg.enable_fallback and _resolve_fallback_api_key():
-            _chain += " → orcaRouter"
+        _labels = describe_provider_chain()
+        _chain = " → ".join(_labels) or "⚠️ no provider configured"
         st.sidebar.caption(f"⚙️ Build: {APP_BUILD}")
         st.sidebar.caption(f"LLM chain: {_chain}")
+
+        # Be explicit about the known limitation before the run starts: the
+        # anonymous tiers have small per-IP quotas and prompt caps, so late
+        # stages may fail even though early stages succeeded.
+        if _labels and all("(keyless" in label for label in _labels):
+            st.sidebar.warning(
+                "Only anonymous free tiers are configured. They need no account "
+                "but are rate-limited per IP and cap the prompt size, so a full "
+                "run may stop at a late stage. Add a free `GROQ_API_KEY` under "
+                "**Settings → Secrets** for a guaranteed chain.",
+                icon="⚠️",
+            )
     except Exception:  # noqa: BLE001 - diagnostics must never break the app
         st.sidebar.caption(f"⚙️ Build: {APP_BUILD}")
+
+    render_provider_diagnostics()
 
     return {
         **d.model_dump(),
@@ -433,17 +511,22 @@ def render_main_content(params: dict[str, Any]) -> None:
         st.error("❌ Simulation stopped — the LLM request failed.")
         st.code(st.session_state.run_error, language="text")
         try:
-            from src.config.settings import APIConfig
+            from src.core.llm import describe_provider_chain
 
-            _chain = " → ".join(APIConfig().gemini_model_chain)
+            _chain = " → ".join(describe_provider_chain()) or "none configured"
         except Exception:  # noqa: BLE001
             _chain = "?"
         st.caption(f"Build: {APP_BUILD} · LLM chain: {_chain}")
         st.caption(
             "The message above lists every provider that was tried and why each "
-            "failed. Common causes: Gemini daily quota exhausted (resets at "
-            "00:00 UTC), Gemini unavailable in this region, or the OrcaRouter "
-            "account not yet entitled to free models."
+            "failed. Open **🔌 Provider diagnostics** in the sidebar to test each "
+            "provider individually. Common causes: Gemini daily quota exhausted "
+            "(resets at 00:00 UTC), Gemini unavailable in this region, an expired "
+            "agentrouter/orcarouter key (HTTP 401), or the shared keyless tiers "
+            "being rate-limited. Late stages also outgrow the anonymous prompt "
+            "caps (Pollinations: 16K characters). Adding a free GROQ_API_KEY "
+            "under **Settings → Secrets** (200K tokens/day) is the most "
+            "reliable fix."
         )
 
     if st.session_state.is_running:

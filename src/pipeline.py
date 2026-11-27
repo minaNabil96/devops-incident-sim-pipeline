@@ -79,6 +79,14 @@ class SREIncidentPipeline:
         "stage_6_postmortem",
     ]
 
+    # Anonymous free tiers cap the request size (Pollinations rejects anything
+    # above 16,000 characters) and stall on very long inputs (OVHcloud). Stage
+    # 6 injects every earlier output, so a keyless chain must compact that
+    # context to stay inside the free limits. Runs with any keyed provider are
+    # never trimmed.
+    ANONYMOUS_PROMPT_LIMIT = 13000
+    COMPACTED_MARKER = "\n…[middle truncated to fit the free-tier request limit]…\n"
+
     # Token budgets per stage (from original notebook, scaled up for Gemini 3.x
     # reasoning models, which consume output budget on internal thinking).
     TOKEN_BUDGETS = {
@@ -119,6 +127,46 @@ class SREIncidentPipeline:
 
     def _stage_file(self, stage_name: str) -> Path:
         return self._output_dir / f"{stage_name}_output.txt"
+
+    def _chain_is_anonymous(self) -> bool:
+        """True when every provider in the chain needs no key at all."""
+        try:
+            return getattr(self.llm, "is_anonymous_only", False) is True
+        except Exception:  # noqa: BLE001 - never break a stage on a probe
+            return False
+
+    @classmethod
+    def _compact_prior_outputs(
+        cls, prior_outputs: dict[str, str], budget: int
+    ) -> dict[str, str]:
+        """
+        Trim the injected stage outputs to ``budget`` characters in total.
+
+        Each output keeps its beginning (setup, evidence) and its end
+        (conclusions), with the middle replaced by a marker. The free tiers
+        only need the gist of earlier stages; the report itself still contains
+        the full outputs.
+        """
+        if not prior_outputs:
+            return prior_outputs
+        total = sum(len(v) for v in prior_outputs.values())
+        if total <= budget:
+            return prior_outputs
+
+        share = max(300, budget // len(prior_outputs))
+        compacted: dict[str, str] = {}
+        for key, value in prior_outputs.items():
+            if len(value) <= share:
+                compacted[key] = value
+                continue
+            # Reserve room for the marker so each value still fits its share.
+            target = max(200, share - len(cls.COMPACTED_MARKER))
+            head = int(target * 0.6)
+            tail = target - head
+            compacted[key] = (
+                value[:head].rstrip() + cls.COMPACTED_MARKER + value[-tail:].lstrip()
+            )
+        return compacted
 
     def load_disk_context(self) -> dict[str, str]:
         """Load any previously completed stage outputs from disk into context."""
@@ -223,6 +271,31 @@ class SREIncidentPipeline:
 
         # Render prompt
         prompt = TemplateRenderer.render(stage_name, params, prior_outputs)
+
+        # Free-tier guard: when the whole chain is anonymous, a late stage's
+        # prompt can exceed the keyless input caps (stage 6 ≈ 20K characters).
+        # Compact the injected context so the stage can still run; a keyed
+        # chain keeps the full, unmodified prompt.
+        if (
+            len(prompt) > self.ANONYMOUS_PROMPT_LIMIT
+            and prior_outputs
+            and self._chain_is_anonymous()
+        ):
+            overhead = len(prompt) - sum(len(v) for v in prior_outputs.values())
+            budget = self.ANONYMOUS_PROMPT_LIMIT - overhead - 200
+            if budget > 1000:
+                original_len = len(prompt)
+                prompt = TemplateRenderer.render(
+                    stage_name,
+                    params,
+                    self._compact_prior_outputs(prior_outputs, budget),
+                )
+                print(
+                    f"  [context] anonymous chain: compacted stage "
+                    f"{stage_index} prompt {original_len:,} → {len(prompt):,} "
+                    f"characters",
+                    flush=True,
+                )
 
         # Call LLM
         max_tokens = self.TOKEN_BUDGETS.get(stage_index, 1500)

@@ -7,12 +7,19 @@ simulation defaults, and environment management.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
+
+from src.config.provider_catalog import (
+    CATALOG,
+    DEFAULT_BLOCKED_COUNTRIES,
+    EXCLUDED_BY_POLICY,
+)
 
 # Resolve project root regardless of CWD
 PROJECT_ROOT = Path(__file__).parent.parent.parent
@@ -110,6 +117,20 @@ def _resolve_agentrouter_api_key() -> str:
     return _resolve_env_key("AGENTROUTER_API_KEY")
 
 
+def _resolve_freellmapi_api_key() -> str:
+    """
+    Resolve the FreeLLMAPI unified key (FREELLMAPI_API_KEY). Optional.
+
+    FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi) is a self-hosted
+    router that stacks ~87 free providers behind one OpenAI-compatible
+    endpoint. Both spellings are accepted so the key works whether it is
+    stored as FREELLMAPI_API_KEY or FREELMAPI_API_KEY.
+    """
+    return _resolve_env_key("FREELLMAPI_API_KEY") or _resolve_env_key(
+        "FREELMAPI_API_KEY"
+    )
+
+
 def _resolve_fallback_api_key() -> str:
     """Resolve the fallback provider key (FALLBACK_API_KEY or ORCAROUTER_API_KEY)."""
     return _resolve_env_key("FALLBACK_API_KEY") or _resolve_env_key(
@@ -127,6 +148,162 @@ class APIKeyResolution(BaseModel):
         if self.value:
             return self.value
         return _resolve_api_key()
+
+
+def as_chat_completions_url(base_url: str) -> str:
+    """
+    Normalise a provider base URL to its chat-completions endpoint.
+
+    Accepts both styles users copy from provider docs:
+      - ``https://api.groq.com/openai/v1``            -> append ``/chat/completions``
+      - ``https://api.groq.com/openai/v1/chat/completions`` -> unchanged
+    A trailing slash is tolerated.
+    """
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        return url
+    if url.endswith("/chat/completions"):
+        return url
+    return f"{url}/chat/completions"
+
+
+def _parse_extra_providers(raw: str) -> list[dict]:
+    """
+    Parse ``LLM_EXTRA_PROVIDERS`` (JSON list) into provider descriptors.
+
+    Entries are OpenAI-compatible chat endpoints tried after the built-in
+    tiers and before the generic fallback, e.g.::
+
+        [
+          {"name": "groq",
+           "base_url": "https://api.groq.com/openai/v1",
+           "model": "llama-3.3-70b-versatile",
+           "api_key_env": "GROQ_API_KEY"},
+          {"name": "freellmapi-2",
+           "base_url": "http://10.0.0.5:3001/v1",
+           "model": "auto",
+           "api_key": "freellmapi-...",
+           "reasoning": true}
+        ]
+
+    Malformed input is ignored rather than raising: a broken optional env var
+    must never take the app down. ``api_key`` wins over ``api_key_env``; an
+    entry whose key cannot be resolved is skipped.
+    """
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+
+    providers: list[dict] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        base_url = str(item.get("base_url") or "").strip()
+        model = str(item.get("model") or "").strip()
+        if not base_url or not model:
+            continue
+        api_key = str(item.get("api_key") or "").strip()
+        if not api_key and item.get("api_key_env"):
+            api_key = _resolve_env_key(str(item["api_key_env"]).strip())
+        if not api_key:
+            continue
+        providers.append(
+            {
+                "name": str(item.get("name") or "extra").strip() or "extra",
+                "base_url": as_chat_completions_url(base_url),
+                "model": model,
+                "api_key": api_key,
+                # Unknown models may be reasoning models: give them room.
+                "reasoning": bool(item.get("reasoning", True)),
+            }
+        )
+    return providers
+
+
+def _resolve_catalog_providers(
+    blocked_raw: str = "",
+    disabled_raw: str = "",
+) -> list[dict]:
+    """
+    Resolve the built-in cloud catalog into provider descriptors.
+
+    Rules:
+      - a keyless provider is always available (no secret needed);
+      - a key-gated provider is included only when its env var is set;
+      - providers whose operator country is blocked (``LLM_BLOCKED_COUNTRIES``,
+        default ``IL``) are dropped, as is anything in ``EXCLUDED_BY_POLICY``;
+      - ``LLM_DISABLE_PROVIDERS`` (comma-separated names) drops specific ones;
+      - ``<PREFIX>_MODEL`` / ``<PREFIX>_BASE_URL`` override the defaults.
+
+    An empty result is valid: the chain then continues with FreeLLMAPI, the
+    extra gateways, AgentRouter and the generic fallback.
+    """
+    blocked_value = (blocked_raw or "").strip() or _resolve_env_key(
+        "LLM_BLOCKED_COUNTRIES"
+    )
+    if not blocked_value.strip():
+        blocked = set(DEFAULT_BLOCKED_COUNTRIES)
+    elif blocked_value.strip().lower() in ("none", "off", "-"):
+        blocked = set()
+    else:
+        blocked = {
+            code.strip().upper()
+            for code in blocked_value.split(",")
+            if code.strip()
+        }
+
+    disabled_value = (disabled_raw or "").strip() or _resolve_env_key(
+        "LLM_DISABLE_PROVIDERS"
+    )
+    disabled = {
+        name.strip().lower()
+        for name in disabled_value.split(",")
+        if name.strip()
+    }
+
+    providers: list[dict] = []
+    for entry in CATALOG:
+        name = entry.name.lower()
+        if name in EXCLUDED_BY_POLICY or name in disabled:
+            continue
+        if entry.country.upper() in blocked:
+            continue
+
+        api_key = ""
+        if entry.env_key:
+            api_key = _resolve_env_key(entry.env_key)
+            # A keyless entry may also accept an optional key that lifts its
+            # anonymous limits, so only key-gated entries are skipped.
+            if not api_key and not entry.keyless:
+                continue
+
+        base_url = _resolve_env_key(f"{entry.prefix}_BASE_URL") or entry.base_url
+        if entry.account_env:
+            account_id = _resolve_env_key(entry.account_env)
+            if not account_id:
+                continue
+            base_url = base_url.replace("{account_id}", account_id)
+        if "{account_id}" in base_url:
+            continue
+
+        providers.append(
+            {
+                "name": entry.name,
+                "base_url": as_chat_completions_url(base_url),
+                "model": _resolve_env_key(f"{entry.prefix}_MODEL") or entry.model,
+                "api_key": api_key,
+                "keyless": entry.keyless,
+                "reasoning": entry.reasoning,
+                "max_output_tokens": entry.max_output_tokens,
+                "max_prompt_chars": entry.max_prompt_chars,
+            }
+        )
+    return providers
 
 
 class APIConfig(BaseModel):
@@ -154,8 +331,54 @@ class APIConfig(BaseModel):
     # auto-selects "low" for Gemini 3.x reasoning models to keep content
     # within max_tokens. Set GEMINI_REASONING_EFFORT to force a value.
     reasoning_effort: Optional[str] = os.getenv("GEMINI_REASONING_EFFORT") or None
+    # Gemini rejects requests from some regions with HTTP 400 ("User location
+    # is not supported"). Set ENABLE_GEMINI=false to run the chain entirely on
+    # the free aggregators below (local dev, or when the quota is spent).
+    enable_gemini: bool = os.getenv("ENABLE_GEMINI", "true").lower() not in (
+        "0",
+        "false",
+        "no",
+    )
 
-    # --- Secondary provider: AgentRouter (tried after every Gemini attempt) ---
+    # --- Built-in cloud free-tier catalog ----------------------------------
+    # curl-able OpenAI-compatible endpoints from awesome-free-llm-apis.
+    # Keyless entries (OVHcloud, LLM7, Kilo) need no account at all, so a
+    # fresh Streamlit Cloud deploy keeps working after Gemini's quota is
+    # spent. Key-gated entries join only when their env var is present.
+    enable_cloud_catalog: bool = os.getenv(
+        "ENABLE_CLOUD_CATALOG", "true"
+    ).lower() not in ("0", "false", "no")
+    # Empty => LLM_BLOCKED_COUNTRIES, else the policy default ("IL").
+    blocked_countries: str = ""
+    # Comma-separated provider names to skip, e.g. "kilo,cohere".
+    disabled_providers: str = ""
+
+    # --- Secondary provider: FreeLLMAPI (free multi-provider router) --------
+    # https://github.com/tashfeenahmed/freellmapi stacks dozens of free tiers
+    # behind one OpenAI-compatible endpoint. Self-hosted by default, so
+    # FREELLMAPI_BASE_URL must point at an instance the app can reach (a
+    # public deployment for Streamlit Cloud, or http://localhost:3001/v1 for
+    # a local run). The model "auto" lets FreeLLMAPI pick and fail over.
+    freellmapi_base_url: str = as_chat_completions_url(
+        os.getenv("FREELLMAPI_BASE_URL")
+        or os.getenv("FREELMAPI_BASE_URL")
+        or "http://localhost:3001/v1"
+    )
+    freellmapi_model: str = (
+        os.getenv("FREELLMAPI_MODEL") or os.getenv("FREELMAPI_MODEL") or "auto"
+    )
+    enable_freellmapi: bool = os.getenv("ENABLE_FREELLMAPI", "true").lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+    # --- Extra OpenAI-compatible providers (JSON list) ----------------------
+    # Any gateway (OpenRouter, Groq, Cerebras, a second FreeLLMAPI, vLLM ...)
+    # can be added without code changes. See _parse_extra_providers.
+    extra_providers: str = os.getenv("LLM_EXTRA_PROVIDERS", "")
+
+    # --- Third provider: AgentRouter (DeepSeek) -----------------------------
     # OpenAI-compatible gateway exposing DeepSeek. Only used when
     # AGENTROUTER_API_KEY is present.
     agentrouter_base_url: str = os.getenv(
@@ -195,6 +418,20 @@ class APIConfig(BaseModel):
             if candidate and candidate not in chain:
                 chain.append(candidate)
         return chain
+
+    @property
+    def extra_provider_list(self) -> list[dict]:
+        """Parsed ``LLM_EXTRA_PROVIDERS`` entries (invalid ones dropped)."""
+        return _parse_extra_providers(self.extra_providers)
+
+    @property
+    def catalog_provider_list(self) -> list[dict]:
+        """Built-in free cloud providers that apply to this configuration."""
+        if not self.enable_cloud_catalog:
+            return []
+        return _resolve_catalog_providers(
+            self.blocked_countries, self.disabled_providers
+        )
 
 
 class SimulationDefaults(BaseModel):

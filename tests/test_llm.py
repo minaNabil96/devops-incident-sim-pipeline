@@ -7,9 +7,12 @@ classification, backoff) without hitting the real Gemini endpoint.
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
+import src.core.llm as llm_module
 from src.config.settings import APIConfig
+
 from src.core.llm import (
     LLMClient,
     LLMConfigError,
@@ -17,6 +20,21 @@ from src.core.llm import (
     QuotaExhaustedError,
     TransientAPIError,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_cloud_catalog(request, monkeypatch):
+    """
+    Keep the deterministic HTTP tests free of the keyless cloud tier.
+
+    The built-in catalog adds OVHcloud/LLM7/Kilo to every chain, which would
+    change call counts and labels in the legacy tests. Tests that exercise
+    the catalog opt in by keeping ``cloud_catalog`` in their name.
+    """
+    if "cloud_catalog" in request.node.name:
+        return
+    monkeypatch.setattr(llm_module, "_resolve_catalog_providers", lambda *a, **k: [])
+
 
 
 def _make_stream_resp(events):
@@ -63,7 +81,8 @@ def _build_client(max_retries=2, model="gemini-3.8-flash", keys=("test-key",)):
         enable_fallback=False,
     )
     with patch("src.core.llm._resolve_api_keys", return_value=list(keys)), \
-         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""):
         return LLMClient(cfg)
 
 
@@ -81,6 +100,7 @@ def _build_fallback_client(max_retries=2):
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["test-key"]), \
          patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
          patch("src.core.llm._resolve_fallback_api_key", return_value="sk-orca-test"):
         return LLMClient(cfg)
 
@@ -774,7 +794,8 @@ def test_multiple_gemini_keys_model_major_order():
         enable_fallback=False,
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["k1", "k2"]), \
-         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""):
         c = LLMClient(cfg)
 
     assert c._provider_labels() == [
@@ -810,7 +831,8 @@ def test_second_gemini_key_used_when_first_exhausted():
         enable_fallback=False,
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["k1", "k2"]), \
-         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""):
         c = LLMClient(cfg)
 
     with patch.object(requests, "post", side_effect=mock):
@@ -837,6 +859,7 @@ def test_agentrouter_provider_order():
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
          patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
          patch("src.core.llm._resolve_fallback_api_key", return_value="sk-orca-test"):
         c = LLMClient(cfg)
 
@@ -872,7 +895,8 @@ def test_agentrouter_serves_after_gemini_fails():
         enable_fallback=False,
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
-         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"):
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""):
         c = LLMClient(cfg)
 
     with patch.object(requests, "post", side_effect=mock):
@@ -906,7 +930,8 @@ def test_401_fails_fast_and_falls_through():
         max_retries=3,
     )
     with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
-         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"):
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""):
         c = LLMClient(cfg)
 
     with patch.object(requests, "post", side_effect=mock), \
@@ -921,7 +946,578 @@ def test_401_fails_fast_and_falls_through():
 
 
 # ---------------------------------------------------------------------------
+# Test 37: FreeLLMAPI sits between Gemini and AgentRouter
+# ---------------------------------------------------------------------------
+def test_freellmapi_provider_order():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        freellmapi_base_url="http://freellmapi/v1/chat/completions",
+        freellmapi_model="auto",
+        agentrouter_base_url="http://agentrouter",
+        agentrouter_model="deepseek-v4-flash",
+        enable_fallback=True,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value="freellmapi-k"), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"), \
+         patch("src.core.llm._resolve_fallback_api_key", return_value="sk-orca-test"):
+        c = LLMClient(cfg)
+
+    assert c._provider_labels() == [
+        "gemini-3.8-flash",
+        "auto (freellmapi)",
+        "deepseek-v4-flash (agentrouter)",
+        "deepseek/deepseek-v4-flash-free (orcarouter)",
+    ]
+    print("[OK] test_freellmapi_provider_order")
+
+
+# ---------------------------------------------------------------------------
+# Test 38: FreeLLMAPI serves the run when Gemini's quota is exhausted
+# ---------------------------------------------------------------------------
+def test_freellmapi_serves_after_gemini_quota():
+    seen: list[tuple[str, int]] = []
+
+    def mock(url, headers=None, json=None, stream=None, timeout=None):
+        seen.append((url, json["max_tokens"]))
+        if url == "http://x":
+            return _err_resp(
+                429,
+                body='{"error":{"code":429,"message":"You exceeded your current quota"}}',
+            )
+        return _make_stream_resp(_sse(["from freellmapi"], finish="stop"))
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        freellmapi_base_url="http://freellmapi",
+        freellmapi_model="auto",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value="freellmapi-k"), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+    with patch.object(requests, "post", side_effect=mock):
+        r = c.generate("test", max_new_tokens=1000)
+
+    assert r.content == "from freellmapi"
+    assert r.model == "auto"
+    assert [u for u, _ in seen] == ["http://x", "http://freellmapi"]
+    # Reasoning models routed by FreeLLMAPI get a scaled budget (x3, floor 8000)
+    assert seen[1][1] >= 8000, seen[1][1]
+    print("[OK] test_freellmapi_serves_after_gemini_quota")
+
+
+# ---------------------------------------------------------------------------
+# Test 39: LLM_EXTRA_PROVIDERS parsing (URL normalisation, env keys, junk)
+# ---------------------------------------------------------------------------
+def test_extra_providers_parsing():
+    raw = json.dumps(
+        [
+            {
+                "name": "groq",
+                "base_url": "https://api.groq.com/openai/v1/",
+                "model": "llama-3.3-70b-versatile",
+                "api_key_env": "GROQ_API_KEY",
+            },
+            {
+                "name": "local",
+                "base_url": "http://127.0.0.1:8000/v1/chat/completions",
+                "model": "qwen3",
+                "api_key": "sk-local",
+                "reasoning": True,
+            },
+            {"name": "no-key", "base_url": "http://x", "model": "m"},
+            {"name": "no-model", "base_url": "http://x", "api_key": "k"},
+            "not-a-dict",
+        ]
+    )
+
+    def fake_env(name):
+        return {"GROQ_API_KEY": "gsk-test"}.get(name, "")
+
+    with patch("src.config.settings._resolve_env_key", side_effect=fake_env):
+        parsed = APIConfig(extra_providers=raw).extra_provider_list
+
+    assert [p["name"] for p in parsed] == ["groq", "local"]
+    assert parsed[0]["base_url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert parsed[0]["api_key"] == "gsk-test"
+    # Already a chat-completions URL -> unchanged
+    assert parsed[1]["base_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+    assert parsed[1]["reasoning"] is True
+
+    assert APIConfig(extra_providers="not json").extra_provider_list == []
+    assert APIConfig(extra_providers='{"a": 1}').extra_provider_list == []
+    print("[OK] test_extra_providers_parsing")
+
+
+# ---------------------------------------------------------------------------
+# Test 40: extra providers are tried before AgentRouter
+# ---------------------------------------------------------------------------
+def test_extra_provider_in_chain():
+    raw = json.dumps(
+        [
+            {
+                "name": "groq",
+                "base_url": "https://api.groq.com/openai/v1",
+                "model": "llama-3.3-70b-versatile",
+                "api_key": "gsk-test",
+                "reasoning": False,
+            }
+        ]
+    )
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        extra_providers=raw,
+        agentrouter_base_url="http://agentrouter",
+        agentrouter_model="deepseek-v4-flash",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value="ar-key"):
+        c = LLMClient(cfg)
+
+    assert c._provider_labels() == [
+        "gemini-3.8-flash",
+        "llama-3.3-70b-versatile (groq)",
+        "deepseek-v4-flash (agentrouter)",
+    ]
+    # Non-reasoning extra providers keep the requested budget
+    payload = c._base_payload(c._providers[1], 1000)
+    assert payload["max_tokens"] == 1000, payload["max_tokens"]
+    print("[OK] test_extra_provider_in_chain")
+
+
+# ---------------------------------------------------------------------------
+# Test 41: an unreachable provider (e.g. FreeLLMAPI on a laptop) is skipped
+# ---------------------------------------------------------------------------
+def test_unreachable_provider_falls_through():
+    calls: list[str] = []
+
+    def mock(url, headers=None, json=None, stream=None, timeout=None):
+        calls.append(url)
+        if url == "http://freellmapi":
+            raise requests.exceptions.ConnectionError("localhost refused")
+        return _make_stream_resp(_sse(["from extras"], finish="stop"))
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        freellmapi_base_url="http://freellmapi",
+        extra_providers=json.dumps(
+            [
+                {
+                    "name": "extras",
+                    "base_url": "http://extras",
+                    "model": "m1",
+                    "api_key": "k",
+                    "reasoning": False,
+                }
+            ]
+        ),
+        enable_fallback=False,
+        max_retries=2,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value="freellmapi-k"), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+    with patch.object(requests, "post", side_effect=mock), \
+         patch("src.core.llm.time.sleep"):
+        r = c.generate("test", max_new_tokens=50)
+
+    assert r.content == "from extras"
+    assert calls == [
+        "http://freellmapi",
+        "http://freellmapi",
+        "http://extras/chat/completions",
+    ], calls
+    print("[OK] test_unreachable_provider_falls_through")
+
+
+# ---------------------------------------------------------------------------
+# Test 42: the chain can be built from free aggregators alone (no Gemini key)
+# ---------------------------------------------------------------------------
+def test_non_gemini_chain_without_gemini_key():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        freellmapi_base_url="http://freellmapi",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value="freellmapi-k"), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+    assert c._provider_labels() == ["auto (freellmapi)"]
+    print("[OK] test_non_gemini_chain_without_gemini_key")
+
+
+# ---------------------------------------------------------------------------
+# Test 43: describe_provider_chain returns [] when nothing is configured
+# ---------------------------------------------------------------------------
+def test_describe_provider_chain_empty():
+    from src.core.llm import describe_provider_chain
+
+    cfg = APIConfig(extra_providers="", enable_fallback=False)
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_fallback_api_key", return_value=""):
+        assert describe_provider_chain(cfg) == []
+    print("[OK] test_describe_provider_chain_empty")
+
+
+# ---------------------------------------------------------------------------
+# Test 44: probe_providers reports per-provider health without raising
+# ---------------------------------------------------------------------------
+def test_probe_providers_reports_health():
+    from src.core.llm import describe_provider_chain
+
+    def mock(url, headers=None, json=None, stream=None, timeout=None):
+        if url == "http://x":
+            return _err_resp(401, body='{"error":{"message":"invalid key"}}')
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.text = '{"choices":[{"message":{"content":"OK"}}]}'
+        resp.headers = {}
+        return resp
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        freellmapi_base_url="http://freellmapi",
+        freellmapi_model="auto",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value="freellmapi-k"), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+        assert describe_provider_chain(cfg) == ["gemini-3.8-flash", "auto (freellmapi)"]
+        with patch.object(requests, "post", side_effect=mock):
+            rows = c.probe_providers()
+
+    assert [r["name"] for r in rows] == ["gemini", "freellmapi"]
+    assert rows[0]["ok"] is False and rows[0]["status"] == 401
+    assert rows[0]["detail"] == "invalid key", rows[0]["detail"]
+    assert rows[1]["ok"] is True and rows[1]["status"] == 200
+    print("[OK] test_probe_providers_reports_health")
+
+
+# ---------------------------------------------------------------------------
+# Test 45: built-in catalog exposes the keyless cloud providers
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_keyless_entries():
+    from src.config.settings import _resolve_catalog_providers
+
+    with patch("src.config.settings._resolve_env_key", return_value=""):
+        entries = _resolve_catalog_providers()
+
+    by_name = {e["name"]: e for e in entries}
+    assert set(by_name) == {
+        "pollinations",
+        "ovh",
+        "ovh-qwen",
+        "ovh-llama",
+        "llm7",
+        "kilo",
+    }, by_name
+    assert all(e["keyless"] and not e["api_key"] for e in entries)
+    assert by_name["ovh"]["base_url"].endswith("/chat/completions")
+    assert by_name["ovh"]["model"] == "gpt-oss-120b"
+    print("[OK] test_cloud_catalog_keyless_entries")
+
+
+# ---------------------------------------------------------------------------
+# Test 46: key-gated free tiers join only when their key is configured
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_key_gated_provider():
+    from src.config.settings import _resolve_catalog_providers
+
+    def fake_key(name):
+        return "groq-key" if name == "GROQ_API_KEY" else ""
+
+    with patch("src.config.settings._resolve_env_key", side_effect=fake_key):
+        entries = _resolve_catalog_providers()
+
+    names = [e["name"] for e in entries]
+    assert "groq" in names and "nvidia" not in names, names
+    groq = next(e for e in entries if e["name"] == "groq")
+    assert groq["api_key"] == "groq-key" and not groq["keyless"]
+
+    # A user-provided key outranks the shared anonymous tiers.
+    cfg = APIConfig(
+        model="gemini-3.8-flash", gemini_models="", enable_fallback=False
+    )
+    with patch("src.config.settings._resolve_env_key", side_effect=fake_key), \
+         patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+    assert c._provider_labels()[0] == "openai/gpt-oss-120b (groq)"
+    assert c._provider_labels()[1:] == [
+        "openai (pollinations, keyless)",
+        "gpt-oss-120b (ovh, keyless)",
+        "Qwen3.5-397B-A17B (ovh-qwen, keyless)",
+        "Meta-Llama-3_3-70B-Instruct (ovh-llama, keyless)",
+        "gpt-oss:20b (llm7, keyless)",
+        "kilo-auto/free (kilo, keyless)",
+    ], c._provider_labels()
+    print("[OK] test_cloud_catalog_key_gated_provider")
+
+
+# ---------------------------------------------------------------------------
+# Test 47: blocked countries, the policy list and the disable list filter
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_country_and_disable_filters():
+    import src.config.settings as settings_module
+    from src.config.provider_catalog import CloudProvider
+
+    il_provider = CloudProvider(
+        name="example-il",
+        country="IL",
+        base_url="https://il.example/v1",
+        model="m1",
+        docs_url="",
+        keyless=True,
+    )
+    us_provider = CloudProvider(
+        name="example-us",
+        country="US",
+        base_url="https://us.example/v1",
+        model="m2",
+        docs_url="",
+        keyless=True,
+    )
+    catalog = (il_provider, us_provider)
+
+    with patch.object(settings_module, "CATALOG", catalog), \
+         patch("src.config.settings._resolve_env_key", return_value=""):
+        names = [e["name"] for e in settings_module._resolve_catalog_providers()]
+        assert names == ["example-us"], names
+
+        names = [
+            e["name"]
+            for e in settings_module._resolve_catalog_providers(
+                disabled_raw="example-us"
+            )
+        ]
+        assert names == [], names
+
+        names = [
+            e["name"]
+            for e in settings_module._resolve_catalog_providers(blocked_raw="none")
+        ]
+        assert names == ["example-il", "example-us"], names
+    print("[OK] test_cloud_catalog_country_and_disable_filters")
+
+
+# ---------------------------------------------------------------------------
+# Test 48: keyless catalog serves the run after Gemini's quota is exhausted
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_serves_after_gemini_quota():
+    seen: list[tuple[str, dict]] = []
+
+    def mock(url, headers=None, json=None, stream=None, timeout=None):
+        seen.append((url, dict(headers or {})))
+        if url == "http://x":
+            return _err_resp(
+                429,
+                body='{"error":{"code":429,"message":"You exceeded your current quota"}}',
+            )
+        return _make_stream_resp(_sse(["from ovh"], finish="stop"))
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+        assert c._provider_labels()[:2] == [
+            "gemini-3.8-flash",
+            "openai (pollinations, keyless)",
+        ]
+        with patch.object(requests, "post", side_effect=mock):
+            r = c.generate("test", max_new_tokens=1000)
+
+    assert r.content == "from ovh"
+    assert r.model == "openai"
+    assert seen[1][0] == (
+        "https://text.pollinations.ai/openai/v1/chat/completions"
+    )
+    # Keyless: no Authorization header is sent.
+    assert "Authorization" not in seen[1][1], seen[1][1]
+    print("[OK] test_cloud_catalog_serves_after_gemini_quota")
+
+
+# ---------------------------------------------------------------------------
+# Test 49: the catalog can be disabled through config
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_disable_via_config():
+    assert APIConfig(enable_cloud_catalog=False).catalog_provider_list == []
+    print("[OK] test_cloud_catalog_disable_via_config")
+
+
+# ---------------------------------------------------------------------------
+# Test 50: diagnostics skip the shared anonymous tiers by default
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_probe_skips_keyless():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+        def mock(url, headers=None, json=None, stream=None, timeout=None):
+            return _err_resp(401, body='{"error":{"message":"invalid key"}}')
+
+        with patch.object(requests, "post", side_effect=mock) as post:
+            rows = c.probe_providers()
+
+    keyless = [r for r in rows if r["keyless"]]
+    assert len(keyless) == 6, rows
+    assert all(r["ok"] is None and r.get("skipped") for r in keyless)
+    # Only the keyed provider was actually probed.
+    assert post.call_count == 1, post.call_count
+    print("[OK] test_cloud_catalog_probe_skips_keyless")
+
+
+# ---------------------------------------------------------------------------
+# Test 51: keyless tiers rotate so per-model quotas are spread over stages
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_rotates_keyless_tier():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+        first = [p.name for p in c._ordered_providers()]
+        assert first[:5] == [
+            "gemini",
+            "pollinations",
+            "ovh",
+            "ovh-qwen",
+            "ovh-llama",
+        ], first
+
+        c._keyless_offset = 1
+        second = [p.name for p in c._ordered_providers()]
+        assert second[0] == "gemini", second
+        assert second[1] == "pollinations", second
+        assert second[2:6] == [
+            "ovh-qwen",
+            "ovh-llama",
+            "ovh",
+            "llm7",
+        ], second
+    print("[OK] test_cloud_catalog_rotates_keyless_tier")
+
+
+# ---------------------------------------------------------------------------
+# Test 52: the anonymous prompt cap skips the tier without a request
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_skips_oversized_prompt():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
+        c = LLMClient(cfg)
+
+    pollinations = next(p for p in c._providers if p.name == "pollinations")
+    assert pollinations.max_prompt_chars == 15000
+
+    with patch.object(requests, "post") as post:
+        with pytest.raises(llm_module.LLMConfigError) as excinfo:
+            c._generate_with_provider(
+                pollinations, "x" * 20000, max_new_tokens=100, max_retries=3
+            )
+
+    assert not post.called, "an oversized prompt must not be sent"
+    assert "anonymous cap" in str(excinfo.value)
+    print("[OK] test_cloud_catalog_skips_oversized_prompt")
+
+
+# ---------------------------------------------------------------------------
+# Test 53: an optional Pollinations key authenticates and lifts the cap
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_optional_key_lifts_cap():
+    import src.config.settings as settings_module
+
+    def fake_key(name):
+        return "pol-key" if name == "POLLINATIONS_API_KEY" else ""
+
+    with patch("src.config.settings._resolve_env_key", side_effect=fake_key):
+        entries = settings_module._resolve_catalog_providers()
+
+    pollinations = next(e for e in entries if e["name"] == "pollinations")
+    assert pollinations["api_key"] == "pol-key"
+    assert pollinations["keyless"] is True  # still anonymous *capable*
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch(
+             "src.core.llm._resolve_catalog_providers",
+             return_value=[pollinations],
+         ):
+        c = LLMClient(cfg)
+
+    provider = c._providers[0]
+    assert provider.name == "pollinations"
+    assert not provider.keyless, "a keyed tier is not anonymous"
+    assert provider.max_prompt_chars == 0, "the key lifts the prompt cap"
+    assert provider.headers["Authorization"] == "Bearer pol-key"
+    print("[OK] test_cloud_catalog_optional_key_lifts_cap")
+
+
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    import src.core.llm as _llm
+
+    # The hand-run harness has no pytest fixture: disable the keyless catalog
+    # for the legacy assertions, then restore it for the catalog tests.
+    _llm._resolve_catalog_providers = lambda *a, **k: []
+
     test_complete_response()
     test_truncation_continues()
     test_quota_exhausted_fails_fast()
@@ -958,4 +1554,25 @@ if __name__ == "__main__":
     test_agentrouter_provider_order()
     test_agentrouter_serves_after_gemini_fails()
     test_401_fails_fast_and_falls_through()
-    print("\n=== ALL 36 TESTS PASSED ===")
+    test_freellmapi_provider_order()
+    test_freellmapi_serves_after_gemini_quota()
+    test_extra_providers_parsing()
+    test_extra_provider_in_chain()
+    test_unreachable_provider_falls_through()
+    test_non_gemini_chain_without_gemini_key()
+    test_describe_provider_chain_empty()
+    test_probe_providers_reports_health()
+
+    from src.config.settings import _resolve_catalog_providers as _catalog
+
+    _llm._resolve_catalog_providers = _catalog
+    test_cloud_catalog_keyless_entries()
+    test_cloud_catalog_key_gated_provider()
+    test_cloud_catalog_country_and_disable_filters()
+    test_cloud_catalog_serves_after_gemini_quota()
+    test_cloud_catalog_disable_via_config()
+    test_cloud_catalog_probe_skips_keyless()
+    test_cloud_catalog_rotates_keyless_tier()
+    test_cloud_catalog_skips_oversized_prompt()
+    test_cloud_catalog_optional_key_lifts_cap()
+    print("\n=== ALL 53 TESTS PASSED ===")

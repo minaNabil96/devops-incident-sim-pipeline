@@ -83,6 +83,42 @@ class TestSREIncidentPipeline:
         assert len(fired) == 7
         assert [r.stage_index for r in fired] == list(range(7))
 
+    def test_anonymous_chain_compacts_long_context(self, simulation_params):
+        """A keyless chain compacts stage 6 so it fits the free-tier cap."""
+        mock_llm = MagicMock()
+        mock_llm.is_anonymous_only = True
+        mock_llm.generate.return_value = MagicMock(
+            content="Stage output content", tokens_used=10
+        )
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        for i in range(6):
+            pipeline.context[f"output_stage_{i}"] = f"stage {i} " + ("detail " * 400)
+
+        pipeline.run_stage(6, simulation_params)
+
+        prompt = mock_llm.generate.call_args[0][0]
+        assert len(prompt) <= SREIncidentPipeline.ANONYMOUS_PROMPT_LIMIT, len(prompt)
+        assert SREIncidentPipeline.COMPACTED_MARKER.strip() in prompt
+
+    def test_keyed_chain_keeps_full_context(self, simulation_params):
+        """Any keyed provider keeps the full, unmodified context."""
+        mock_llm = MagicMock()
+        mock_llm.is_anonymous_only = False
+        mock_llm.generate.return_value = MagicMock(
+            content="Stage output content", tokens_used=10
+        )
+
+        pipeline = SREIncidentPipeline(llm_client=mock_llm)
+        for i in range(6):
+            pipeline.context[f"output_stage_{i}"] = f"stage {i} " + ("detail " * 400)
+
+        pipeline.run_stage(6, simulation_params)
+
+        prompt = mock_llm.generate.call_args[0][0]
+        assert len(prompt) > SREIncidentPipeline.ANONYMOUS_PROMPT_LIMIT
+        assert SREIncidentPipeline.COMPACTED_MARKER.strip() not in prompt
+
     def test_build_crew(self, simulation_params):
         """Verify a CrewAI Crew can be assembled from agent/task registries."""
         pipeline = SREIncidentPipeline()

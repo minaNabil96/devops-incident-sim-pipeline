@@ -38,6 +38,7 @@ license: mit
 - [Quick Start](#quick-start)
 - [Streamlit Frontend](#streamlit-frontend)
 - [Configuration Guide](#configuration-guide)
+- [LLM Provider Chain](#llm-provider-chain-free-tier-resilience)
 - [Testing](#testing)
 - [Deployment (Hugging Face Spaces)](#deployment-hugging-face-spaces)
 - [Validation & Results](#validation--results)
@@ -168,6 +169,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 .
 â”œâ”€â”€ src/
 â”‚   â”œâ”€â”€ config/settings.py        # Pydantic settings, API key resolution
+â”‚   â”‚   â””â”€â”€ provider_catalog.py  # Free cloud provider catalog (no self-hosting)
 â”‚   â”œâ”€â”€ core/
 â”‚   â”‚   â”œâ”€â”€ llm.py                # SSE streaming LLM client + regex sanitizer
 â”‚   â”‚   â””â”€â”€ renderer.py           # Jinja2 template loader/renderer
@@ -186,7 +188,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â”‚   â””â”€â”€ template_tools.py     # CrewAI tool wrappers
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
-â”œâ”€â”€ tests/                        # 24 pytest tests (validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 81 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -200,9 +202,16 @@ crew.kickoff()                        # CrewAI sequential orchestration
 ### Prerequisites
 
 - Python 3.12+
-- A Google Gemini API key (`GEMINI_API_KEY`) â€” get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
-- *(Optional)* An AgentRouter key (`AGENTROUTER_API_KEY`) — the secondary provider (DeepSeek), tried after every Gemini attempt — get one at [agentrouter.org](https://agentrouter.org)
-- *(Optional)* An OrcaRouter key (`ORCAROUTER_API_KEY`) for automatic fallback when the Gemini free-tier daily quota is exhausted â€” get one at [orcarouter.ai](https://www.orcarouter.ai)
+- **Any one** LLM provider — the chain is built from whatever keys exist:
+  - *(Recommended)* A free [Groq](https://console.groq.com/keys) key (`GROQ_API_KEY`) — no credit card, 200K tokens/day (≈15–20 full simulations)
+  - A Google Gemini API key (`GEMINI_API_KEY`) — get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+  - Other free cloud keys: `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `ZAI_API_KEY`, `COHERE_API_KEY` … (see [Free cloud catalog](#free-cloud-catalog--the-recommended-fix))
+  - **No key at all** also works on a best-effort basis: the built-in keyless
+    Pollinations / OVHcloud / LLM7 / Kilo tiers need no account. Late stages
+    compact their context automatically to fit the anonymous prompt caps.
+  - *(Optional)* Extra OpenAI-compatible gateways via `LLM_EXTRA_PROVIDERS` (Cerebras, a local vLLM …)
+  - *(Optional)* An AgentRouter key (`AGENTROUTER_API_KEY`) — the DeepSeek gateway
+  - *(Optional)* An OrcaRouter key (`ORCAROUTER_API_KEY`) — last-resort fallback
 
 ### Local Setup
 
@@ -220,7 +229,7 @@ venv\Scripts\activate           # Windows
 pip install -r requirements.txt
 
 # 4. API key
-cp .env.example .env            # then edit GEMINI_API_KEY
+cp .env.example .env            # then add GEMINI_API_KEY or GROQ_API_KEY
 
 # 5. Run tests (optional)
 pytest tests/ -v
@@ -285,6 +294,133 @@ All parameters are defined in `src/config/settings.py` (`SimulationDefaults`) an
 
 ---
 
+## LLM Provider Chain (free-tier resilience)
+
+A full simulation is ~7-9 LLM calls (~10k tokens). The Gemini free tier allows
+only a couple of runs per day, so the client keeps an ordered fallback chain and
+moves to the next provider on quota exhaustion, a bad key (401), a retired model
+(404) or an unreachable endpoint:
+
+```
+1. Gemini              GEMINI_API_KEY / GEMINI_API_KEYS
+   (every model × every key, model-major)
+2. Free cloud catalog  built in — free keys first, then keyless
+   ├─ keyed:    GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY,
+   │            ZAI_API_KEY, COHERE_API_KEY, AXFORGE_API_KEY, GONKA_API_KEY,
+   │            RUNCRATE_API_KEY, MODELSCOPE_API_KEY,
+   │            CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
+   └─ keyless:  Pollinations, OVHcloud (3 models), LLM7.io, Kilo Code
+3. FreeLLMAPI          FREELLMAPI_API_KEY          <- optional self-hosted router
+4. Extra gateways      LLM_EXTRA_PROVIDERS (JSON)  <- any OpenAI-compatible URL
+5. AgentRouter         AGENTROUTER_API_KEY
+6. Fallback            FALLBACK_API_KEY / ORCAROUTER_API_KEY
+```
+
+`ENABLE_GEMINI=false` starts the chain at the cloud catalog (needed where
+Gemini answers `400 User location is not supported`). Key-gated tiers are
+skipped when their key is absent, while the keyless tiers always join — so
+configuring a single free key is valid, and a deploy with no keys still has a
+best-effort chain.
+
+### Free cloud catalog — the recommended fix
+
+The catalog is built from the curated free-tier lists
+([awesome-free-llm-apis](https://github.com/mnfst/awesome-free-llm-apis),
+[awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis))
+and every endpoint is public — **no localhost, no self-hosting, works on
+Streamlit Community Cloud**.
+
+| Provider | Key | Free allowance | Notes |
+|----------|-----|----------------|-------|
+| **Groq** | `GROQ_API_KEY` | 200K tokens/day, 1,000 req/day | **Best first choice** — no credit card, enough for ~15–20 runs/day |
+| NVIDIA NIM | `NVIDIA_API_KEY` | ~40 RPM | Developer signup (phone verification) |
+| OpenRouter | `OPENROUTER_API_KEY` | 50 req/day on `:free` models | 1,000 req/day after a one-time $10 top-up |
+| Z.AI | `ZAI_API_KEY` | GLM Flash free forever | 1 concurrent request |
+| Cohere | `COHERE_API_KEY` | 1,000 calls/month | Trial key, non-commercial |
+| AxForge | `AXFORGE_API_KEY` | 3M tokens/30 days | Shared across free models |
+| Gonka Broker | `GONKA_API_KEY` | ~1M tokens/month | DeepSeek / MiniMax |
+| Runcrate | `RUNCRATE_API_KEY` | Free tier | DeepSeek V4.1 Flash |
+| Cloudflare | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10K neurons/day | Workers AI |
+| ModelScope | `MODELSCOPE_API_KEY` | ~1M tokens/month | Alibaba Cloud binding + real-name check |
+| OVHcloud | *(none)* | 2 req/min per IP **per model** | Keyless, EU-hosted `gpt-oss-120b`, Qwen 3.5 and Llama 3.3 |
+| Pollinations | *(none)* | 1 reply / 45 s per IP, 16K-char prompt cap | Keyless, no regional block — first keyless tier; a free `POLLINATIONS_API_KEY` lifts the cap |
+| LLM7.io | *(none)* | Small per-IP daily allowance | Keyless `gpt-oss:20b` |
+| Kilo Code | *(none)* | 200 req/hour | Keyless pool, geo-blocked from some regions |
+
+**For the deployed app, add one free key — Groq is the most generous.**
+Streamlit Cloud → your app → **Settings → Secrets**:
+
+```toml
+GEMINI_API_KEY = "..."      # keep it: used first while its quota lasts
+GROQ_API_KEY   = "gsk_..."  # then this, automatically
+```
+
+Then reboot the app. `python tools/check_providers.py` (or the sidebar's
+**🔌 Provider diagnostics**) confirms which tier is answering.
+
+> **Why not rely on the keyless tiers alone?** They are genuinely free and
+> need no account, but their quotas are **per IP** and Streamlit Cloud shares
+> egress IPs across many apps. OVHcloud allows 2 requests/minute/IP **per
+> model** and LLM7's anonymous daily allowance is small, so a shared host can
+> exhaust them. A full run also grows: stage 6 injects stages 0–5 into the
+> prompt (~20K characters), which is **above the Pollinations anonymous cap**
+> (16K) and near OVHcloud's input limit. When the whole chain is keyless the
+> pipeline therefore **compacts** the injected context to ~13K characters
+> (head + tail of each earlier output, middle marked as truncated) so the
+> stage can still run — the saved report keeps the full outputs. A keyed
+> provider (`GROQ_API_KEY`) skips compaction and sees the full context.
+
+The catalog respects region policy: the operator country is recorded, and
+`LLM_BLOCKED_COUNTRIES` (default `IL`) removes providers from blocked
+countries, so the Israeli provider at the top of the awesome list (Aion Labs)
+never enters the chain. `LLM_DISABLE_PROVIDERS` skips individual entries
+(e.g. `kilo,cohere`).
+
+### Optional: FreeLLMAPI (self-hosted aggregator)
+
+[FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) stacks ~87 free
+provider tiers behind one OpenAI-compatible endpoint with internal failover.
+It is **not needed** — but if you already run it:
+
+```bash
+FREELLMAPI_API_KEY=freellmapi-xxxxxxxx
+FREELLMAPI_BASE_URL=http://localhost:3001/v1   # local runs only
+```
+
+> Streamlit Cloud cannot reach `localhost`. Use a public deployment URL, or
+> simply rely on the built-in catalog above.
+
+### Extras without code changes
+
+```bash
+# Any OpenAI-compatible gateway, tried after the catalog
+LLM_EXTRA_PROVIDERS='[{"name":"cerebras","base_url":"https://api.cerebras.ai/v1",
+  "model":"gpt-oss-120b","api_key_env":"CEREBRAS_API_KEY"}]'
+```
+
+`base_url` may end at `/v1` or at `/chat/completions` (both are normalised).
+`api_key` may be given inline instead of `api_key_env`. Reasoning models
+(`"reasoning": true`, the default) get a 3× token budget and an 8000-token floor
+so hidden thinking never starves the visible answer.
+
+Per-provider overrides use the catalog name as the prefix: `GROQ_MODEL`,
+`GROQ_BASE_URL`, `OVH_MODEL`, `LLM7_MODEL`, … This lets you pin a newer free
+model without a code change.
+
+### Diagnosing a failed run
+
+`python tools/check_providers.py` sends one tiny request per provider and prints
+the server's own explanation — this is the fastest way to tell a dead key (401)
+from a region block (400), a retired model (404) or an exhausted quota (429).
+The deployed Streamlit app exposes the same check under
+**🔌 Provider diagnostics** in the sidebar.
+
+Keyless tiers are skipped by the probe by default (a probe would consume their
+small per-IP allowance); pass `--keyless` to include them.
+
+
+---
+
 ## Testing
 
 ```bash
@@ -295,9 +431,11 @@ pytest tests/ -v
 |-------|----------|-------|
 | `test_tools.py` | Alertmanager JSON, kubectl, SMART validators | 12 |
 | `test_renderer.py` | Jinja2 rendering, context injection, sanitizer | 5 |
-| `test_pipeline.py` | Stage orchestration, context chain, callbacks, CrewAI assembly | 7 |
+| `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, CrewAI assembly | 15 |
+| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, diagnostics | 53 |
 
-**24 tests, all passing.**
+**85 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+stack; everything else runs on `requirements.txt`.
 
 ---
 
@@ -324,8 +462,10 @@ Space Settings â†’ **Variables and secrets**:
 
 | Key | Value |
 |-----|-------|
-| `NVIDIA_API_KEY` | your NVIDIA build API key |
-| `GEMINI_API_KEY` | your Google Gemini API key â€” get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `GEMINI_API_KEY` | your Google Gemini API key — get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `GROQ_API_KEY` | *(recommended)* free Groq key - 200K tokens/day, no card: [console.groq.com/keys](https://console.groq.com/keys) |
+| `POLLINATIONS_API_KEY` | *(optional)* raises the anonymous 16K-character prompt cap on the keyless Pollinations tier |
+| `OPENROUTER_API_KEY` | *(optional)* another free tier — see [Free cloud catalog](#free-cloud-catalog--the-recommended-fix) |
 
 ### Step 4 â€” Access
 
@@ -364,15 +504,21 @@ Your app is live at `https://<your-username>-devops-incident-sim-pipeline.hf.spa
 
 | Problem | Solution |
 |---------|----------|
-| `GEMINI_API_KEY not found` | Set via Colab Secrets, `.env` file, or environment variable |
-| Gemini daily free-tier quota exhausted | Each Gemini model has its own free quota — the client tries every model × key (`GEMINI_MODELS`, default `gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash`; extra keys via `GEMINI_API_KEYS`), then AgentRouter, then OrcaRouter |
-| Want more Gemini capacity | Add `GEMINI_API_KEYS` (comma-separated, or a TOML list in Streamlit secrets) — every key is tried for every model |
-| Fallback not triggering on Streamlit Cloud | Add `ORCAROUTER_API_KEY` under **App â†’ Settings â†’ Secrets** (keys are read from `st.secrets`), then reboot the app |
+| `No LLM provider is configured` | Set any one of `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LLM_EXTRA_PROVIDERS`, `AGENTROUTER_API_KEY`, `FALLBACK_API_KEY` — via Colab Secrets, `.env`, environment, or Streamlit **Settings → Secrets**. With the catalog enabled, even a keyless deploy should never hit this |
+| "Why did the run fail?" | `python tools/check_providers.py` — or **🔌 Provider diagnostics** in the deployed sidebar. Each provider's real HTTP status and message is printed |
+| Gemini daily free-tier quota exhausted | Add a free `GROQ_API_KEY` (200K tokens/day), or extra Gemini keys via `GEMINI_API_KEYS` (every key is tried for every model). The chain continues automatically |
+| All providers fail with 429 | Every key AND the shared keyless tiers are rate-limited. Add another free key (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`) under **Settings → Secrets**, then reboot |
+| Keyless OVH / LLM7 tier returns 429 on Streamlit Cloud | Expected: their free quotas are per IP and Streamlit Cloud shares egress IPs. Add a free key — the keyless tiers are only a safety net |
+| HTTP 401 from AgentRouter / OrcaRouter | The key is dead: AgentRouter says "unauthorized client detected"; OrcaRouter says the token was reset. Re-issue the key or remove the variable — a missing key just skips that tier |
+| A catalog provider returns 404 / model retired | Override its model without a code change, e.g. `GROQ_MODEL=openai/gpt-oss-20b`, then reboot |
+| Want to exclude a provider | `LLM_DISABLE_PROVIDERS=kilo,cohere`; countries are filtered with `LLM_BLOCKED_COUNTRIES` (default `IL`, `none` to disable) |
+| FreeLLMAPI tier fails instantly | `FREELLMAPI_BASE_URL` is unreachable from the app. `localhost` works locally only; use a public deployment or leave it unset |
+| Key added but the chain is unchanged | Secrets are read at startup: reboot the app (Manage app → Reboot) after editing **Settings → Secrets** |
 | `ProviderAccessError`: OrcaRouter free models not available | Link an established GitHub account in the OrcaRouter **profile settings** (newly created accounts do not qualify), or add credits |
 | `ProviderAccessError`: request exceeded the free-tier prompt cap | Free OrcaRouter requests cap prompt size; deep stages inject long context. Use the paid base model or shorten prior-stage context |
-| Gemini 400 `User location is not supported` | The Gemini API is unavailable in some regions. Run from a supported region (e.g. Streamlit Cloud), use a VPN, or set `GEMINI_BASE_URL` to a supported proxy |
-| long-generation timeout | Already handled â€” client streams via SSE with 300s timeout |
-| `<think>` tags in output | Already handled â€” regex sanitizer strips reasoning blocks |
+| Gemini 400 `User location is not supported` | The Gemini API is unavailable in some regions. Run from a supported region (e.g. Streamlit Cloud), use a VPN, or set `ENABLE_GEMINI=false` to run on the cloud catalog |
+| long-generation timeout | Already handled — client streams via SSE with 300s timeout |
+| `<think>` tags in output | Already handled — regex sanitizer strips reasoning blocks |
 | Streamlit port in use | `streamlit run app/main.py --server.port=8502` |
 | CrewAI slow on free tier | Use deterministic mode (`run_simulation`) for demos |
 | Missing template error | Verify `src/prompts/*.j2` present (run `TemplateRenderer.validate_templates()`) |

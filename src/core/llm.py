@@ -10,9 +10,13 @@ Implements:
   - Exponential backoff with Retry-After header support for transients
   - Auto-continuation of truncated responses so stages are never partial
   - Provider fallback: when the primary Gemini endpoint is quota-exhausted
-    or persistently failing, transparently retry against the OrcaRouter
-    gateway (default fallback model: deepseek/deepseek-v4-flash-free).
-    Enabled only when ORCAROUTER_API_KEY is configured.
+    or persistently failing, transparently retry against, in order, the
+    built-in free cloud catalog (key-gated free tiers such as Groq, NVIDIA
+    and OpenRouter when configured, then keyless Pollinations / OVHcloud /
+    LLM7 / Kilo), FreeLLMAPI (a free multi-provider router), any extra
+    OpenAI-compatible endpoints (LLM_EXTRA_PROVIDERS), AgentRouter (DeepSeek),
+    and finally the OrcaRouter gateway. Every optional tier is enabled only
+    when its key is configured; the keyless catalog needs no secret at all.
 """
 
 from __future__ import annotations
@@ -31,7 +35,9 @@ from src.config.settings import (
     APIConfig,
     _resolve_agentrouter_api_key,
     _resolve_api_keys,
+    _resolve_catalog_providers,
     _resolve_fallback_api_key,
+    _resolve_freellmapi_api_key,
 )
 
 
@@ -87,14 +93,212 @@ class _Provider:
     # starved. 1.0 / 0 == no change.
     token_scale: float = 1.0
     token_floor: int = 0
+    # Hard ceiling advertised by the provider (0 == unknown). Keeps a scaled
+    # reasoning budget from exceeding a documented max_output_tokens.
+    token_cap: int = 0
+    # True for providers that accept anonymous requests (no Authorization).
+    keyless: bool = False
+    # Input ceiling of the anonymous tier in characters (0 == not enforced).
+    # A prompt above it can only ever return 413, so the client skips the
+    # provider without a request instead of wasting the tier's allowance.
+    max_prompt_chars: int = 0
 
 
 _QUOTA_MARKERS = (
     "you exceeded your current quota",
     "resource_exhausted",
     "quota exceeded",
+    "quota_exceeded",
+    "insufficient_quota",
+    "token allowance",
+    "free limit reached",
+    "daily limit",
     "billing details",
 )
+
+# Input-size failures: identical retries can never succeed, and the provider
+# will often answer with a generic 5xx the caller would otherwise retry.
+_INPUT_TOO_LONG_MARKERS = (
+    "payload too large",
+    "prompt too long",
+    "context length",
+    "maximum context",
+    "too many tokens",
+    "input is too long",
+)
+
+
+def _auth_headers(api_key: str) -> dict:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def build_providers(config: APIConfig) -> list[_Provider]:
+    """
+    Build the ordered provider chain for ``config``.
+
+    Order (each tier is skipped when it has no key / is disabled):
+      1. Gemini models × keys (GEMINI_MODEL / GEMINI_MODELS / GEMINI_API_KEYS)
+      2. Built-in free cloud catalog (key-gated free tiers such as Groq /
+         NVIDIA / OpenRouter first, then keyless Pollinations / OVHcloud /
+         LLM7 / Kilo)
+      3. FreeLLMAPI — free multi-provider router (FREELLMAPI_API_KEY)
+      4. LLM_EXTRA_PROVIDERS — any extra OpenAI-compatible gateways
+      5. AgentRouter (AGENTROUTER_API_KEY)
+      6. Generic fallback (FALLBACK_API_KEY / ORCAROUTER_API_KEY)
+
+    Separated from ``LLMClient.__init__`` so diagnostics can inspect (and
+    probe) the exact chain a deployment would use.
+    """
+    providers: list[_Provider] = []
+
+    # 1) Primary: Gemini, ordered model-major — every key is tried for one
+    # model before dropping to the next model, so the newest model is kept as
+    # long as any key can still serve it.
+    gemini_keys = _resolve_api_keys() if config.enable_gemini else []
+    multi_key = len(gemini_keys) > 1
+    for gemini_model in config.gemini_model_chain:
+        for ki, key in enumerate(gemini_keys):
+            providers.append(
+                _Provider(
+                    name="gemini" + (f"#{ki + 1}" if multi_key else ""),
+                    base_url=config.base_url,
+                    model=gemini_model,
+                    headers=_auth_headers(key),
+                    is_reasoning_model=gemini_model.startswith("gemini-3"),
+                )
+            )
+
+    # 2) Built-in free cloud catalog: key-gated free tiers first (the most
+    # reliable), then the keyless endpoints that need no secret at all. This
+    # is what keeps a Streamlit Cloud deployment alive after Gemini's daily
+    # quota is exhausted — no self-hosting required.
+    catalog_entries = (
+        _resolve_catalog_providers(
+            config.blocked_countries, config.disabled_providers
+        )
+        if config.enable_cloud_catalog
+        else []
+    )
+    catalog_providers: list[_Provider] = []
+    for entry in catalog_entries:
+        # A keyless entry may still carry an optional key (Pollinations):
+        # authenticate with it when present, otherwise go anonymous.
+        api_key = entry.get("api_key") or ""
+        anonymous = bool(entry["keyless"]) and not api_key
+        catalog_providers.append(
+            _Provider(
+                name=entry["name"],
+                base_url=entry["base_url"],
+                model=entry["model"],
+                headers=(
+                    {"Content-Type": "application/json"}
+                    if anonymous
+                    else _auth_headers(api_key)
+                ),
+                is_reasoning_model=bool(entry["reasoning"]),
+                token_scale=3.0 if entry["reasoning"] else 1.0,
+                token_floor=8000 if entry["reasoning"] else 0,
+                token_cap=int(entry.get("max_output_tokens") or 0),
+                keyless=anonymous,
+                max_prompt_chars=(
+                    int(entry.get("max_prompt_chars") or 0) if anonymous else 0
+                ),
+            )
+        )
+    # User-provided free keys are far more reliable than the anonymous
+    # tiers (per-IP quotas are shared on Streamlit Cloud), so they are tried
+    # first. ``sorted`` is stable, preserving CATALOG order within each group.
+    providers.extend(sorted(catalog_providers, key=lambda p: p.keyless))
+
+    # 3) FreeLLMAPI: stacks many free provider tiers behind one endpoint and
+    # fails over internally, which is what removes the hard Gemini quota
+    # ceiling. Its "auto" router can pick reasoning models (DeepSeek & co.),
+    # which spend part of the budget on hidden reasoning — hence the scale.
+    freellmapi_key = (
+        _resolve_freellmapi_api_key() if config.enable_freellmapi else ""
+    )
+    if freellmapi_key:
+        providers.append(
+            _Provider(
+                name="freellmapi",
+                base_url=config.freellmapi_base_url,
+                model=config.freellmapi_model,
+                headers=_auth_headers(freellmapi_key),
+                is_reasoning_model=True,
+                token_scale=3.0,
+                token_floor=8000,
+            )
+        )
+
+    # 4) User-defined OpenAI-compatible endpoints (OpenRouter, Groq, a second
+    # FreeLLMAPI instance, ...). Explicit configuration outranks the legacy
+    # built-in secondary.
+    for extra in config.extra_provider_list:
+        providers.append(
+            _Provider(
+                name=extra["name"],
+                base_url=extra["base_url"],
+                model=extra["model"],
+                headers=_auth_headers(extra["api_key"]),
+                is_reasoning_model=bool(extra["reasoning"]),
+                token_scale=3.0 if extra["reasoning"] else 1.0,
+                token_floor=8000 if extra["reasoning"] else 0,
+            )
+        )
+
+    # 5) Secondary: AgentRouter (DeepSeek), after every Gemini attempt.
+    agentrouter_key = _resolve_agentrouter_api_key()
+    if agentrouter_key:
+        providers.append(
+            _Provider(
+                name="agentrouter",
+                base_url=config.agentrouter_base_url,
+                model=config.agentrouter_model,
+                headers=_auth_headers(agentrouter_key),
+                is_reasoning_model=True,
+                token_scale=3.0,
+                token_floor=8000,
+            )
+        )
+
+    # 6) Fallback: OrcaRouter (or any gateway via FALLBACK_*).
+    fallback_key = _resolve_fallback_api_key()
+    if config.enable_fallback and fallback_key:
+        providers.append(
+            _Provider(
+                name="orcarouter",
+                base_url=config.fallback_base_url,
+                model=config.fallback_model,
+                headers=_auth_headers(fallback_key),
+                # DeepSeek v4 is a reasoning model: it emits hidden
+                # `reasoning_content` that consumes the token budget before
+                # any visible `content`. OrcaRouter does not accept Gemini's
+                # reasoning_effort field, so instead we enlarge the budget
+                # (x3, min 8000) so the visible answer is never starved.
+                is_reasoning_model=True,
+                token_scale=3.0,
+                token_floor=8000,
+            )
+        )
+
+    return providers
+
+
+def describe_provider_chain(config: Optional[APIConfig] = None) -> list[str]:
+    """
+    Human-readable provider chain labels (never includes key material).
+
+    Returns an empty list when no provider is configured, so the UI can show
+    a clear "nothing configured" hint instead of raising.
+    """
+    try:
+        return LLMClient(config)._provider_labels()  # noqa: SLF001
+    except ValueError:
+        return []
+
 
 
 class LLMClient:
@@ -118,79 +322,31 @@ class LLMClient:
     def __init__(self, config: Optional[APIConfig] = None) -> None:
         self.config = config or APIConfig()
 
-        gemini_keys = _resolve_api_keys()
-        if not gemini_keys:
+        self._providers = build_providers(self.config)
+        if not self._providers:
             raise ValueError(
-                "GEMINI_API_KEY (or GEMINI_API_KEYS) not found. Set via:\n"
-                "  Colab Secrets | Streamlit secrets | .env file | Environment variable"
+                "No LLM provider is configured. Set at least one of:\n"
+                "  GEMINI_API_KEY / GEMINI_API_KEYS   (Google Gemini)\n"
+                "  FREELLMAPI_API_KEY                 (free multi-provider router)\n"
+                "  LLM_EXTRA_PROVIDERS                (JSON list of OpenAI-compatible endpoints)\n"
+                "  AGENTROUTER_API_KEY                (DeepSeek gateway)\n"
+                "  FALLBACK_API_KEY / ORCAROUTER_API_KEY\n"
+                "Set them via Colab Secrets | Streamlit secrets | .env | environment."
             )
 
-        # Primary providers: Google Gemini (OpenAI-compatible endpoint).
-        # Ordered model-major: for each model try EVERY key before dropping to
-        # the next model, so the newest model is kept as long as any key can
-        # still serve it.
-        self.headers = {
-            "Authorization": f"Bearer {gemini_keys[0]}",
-            "Content-Type": "application/json",
-        }
-        multi_key = len(gemini_keys) > 1
-        self._providers = [
-            _Provider(
-                name="gemini" + (f"#{ki + 1}" if multi_key else ""),
-                base_url=self.config.base_url,
-                model=gemini_model,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                },
-                is_reasoning_model=gemini_model.startswith("gemini-3"),
-            )
-            for gemini_model in self.config.gemini_model_chain
-            for ki, key in enumerate(gemini_keys)
-        ]
+        # Backwards-compatible attribute: the first provider's headers were
+        # exposed historically; keep it non-breaking for callers that read it.
+        self.headers = dict(self._providers[0].headers)
 
-        # Secondary provider: AgentRouter (DeepSeek), after all Gemini attempts.
-        agentrouter_key = _resolve_agentrouter_api_key()
-        if agentrouter_key:
-            self._providers.append(
-                _Provider(
-                    name="agentrouter",
-                    base_url=self.config.agentrouter_base_url,
-                    model=self.config.agentrouter_model,
-                    headers={
-                        "Authorization": f"Bearer {agentrouter_key}",
-                        "Content-Type": "application/json",
-                    },
-                    is_reasoning_model=True,
-                    token_scale=3.0,
-                    token_floor=8000,
-                )
-            )
-
-        # Fallback provider: OrcaRouter (only if configured + a key exists).
-        fallback_key = _resolve_fallback_api_key()
-        if self.config.enable_fallback and fallback_key:
-            self._providers.append(
-                _Provider(
-                    name="orcarouter",
-                    base_url=self.config.fallback_base_url,
-                    model=self.config.fallback_model,
-                    headers={
-                        "Authorization": f"Bearer {fallback_key}",
-                        "Content-Type": "application/json",
-                    },
-                    # DeepSeek v4 is a reasoning model: it emits hidden
-                    # `reasoning_content` that consumes the token budget before
-                    # any visible `content`. OrcaRouter does not accept Gemini's
-                    # reasoning_effort field, so instead we enlarge the budget
-                    # (x3, min 8000) so the visible answer is never starved.
-                    is_reasoning_model=True,
-                    token_scale=3.0,
-                    token_floor=8000,
-                )
-            )
+        # Round-robin cursor for the keyless tier (see _ordered_providers).
+        self._keyless_offset = 0
 
         print("  [llm] provider chain: " + " -> ".join(self._provider_labels()))
+
+    @property
+    def is_anonymous_only(self) -> bool:
+        """True when every configured provider works without a key."""
+        return bool(self._providers) and all(p.keyless for p in self._providers)
 
     def _provider_labels(self) -> list[str]:
         """Human-readable provider chain labels (never includes key material)."""
@@ -198,9 +354,99 @@ class LLMClient:
         for p in self._providers:
             if p.name.startswith("gemini"):
                 labels.append(f"{p.model}{p.name[len('gemini'):]}")
+            elif p.keyless:
+                labels.append(f"{p.model} ({p.name}, keyless)")
             else:
                 labels.append(f"{p.model} ({p.name})")
         return labels
+
+    @staticmethod
+    def _error_summary(text: str, limit: int = 300) -> str:
+        """
+        Extract the provider's own ``error.message`` from an error body.
+
+        Raw bodies (Gemini returns a JSON *array*, others an object) are noisy
+        in a UI/console; the message is the part that explains the failure.
+        """
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            data = None
+
+        message = None
+        if isinstance(data, list) and data:
+            data = data[0]
+        if isinstance(data, dict):
+            error = data.get("error")
+            if isinstance(error, dict):
+                message = error.get("message") or error.get("code")
+            elif isinstance(error, str):
+                message = error
+            if not message:
+                message = data.get("message")
+
+        if isinstance(message, str) and message.strip():
+            text = message.strip()
+        return text.replace("\n", " ")[:limit]
+
+    def probe_providers(
+        self, timeout_s: int = 45, include_keyless: bool = False
+    ) -> list[dict]:
+        """
+        Send one minimal request to every provider in the chain.
+
+        This is the fastest way to answer "why is the app failing?" in a
+        deployment whose logs are not visible: it separates a bad key (401),
+        a geo/entitlement block (400/403), and an exhausted quota (429) per
+        provider. Never raises; every failure is reported in the result.
+
+        Keyless tiers are skipped by default: their free allowance is
+        per-IP and shared on Streamlit Cloud, so a probe can consume the
+        last request the app itself needs.
+        """
+        results: list[dict] = []
+        for provider in self._providers:
+            entry: dict = {
+                "name": provider.name,
+                "model": provider.model,
+                "url": provider.base_url,
+                "ok": False,
+                "status": None,
+                "detail": "",
+                "keyless": provider.keyless,
+            }
+            if provider.keyless and not include_keyless:
+                entry["ok"] = None
+                entry["skipped"] = (
+                    "keyless tier (per-IP free quota) — not probed; "
+                    "it can still serve the run"
+                )
+                results.append(entry)
+                continue
+            payload = {
+                "model": provider.model,
+                "messages": [
+                    {"role": "user", "content": "Reply with the single word OK."}
+                ],
+                "max_tokens": 8,
+                "temperature": 0,
+                "stream": False,
+            }
+            try:
+                response = requests.post(
+                    provider.base_url,
+                    headers=provider.headers,
+                    json=payload,
+                    timeout=(10, timeout_s),
+                )
+                entry["status"] = response.status_code
+                entry["ok"] = response.status_code == 200
+                if not entry["ok"]:
+                    entry["detail"] = self._error_summary(response.text)
+            except Exception as exc:  # noqa: BLE001 - diagnostics must not raise
+                entry["detail"] = f"{type(exc).__name__}: {exc}"
+            results.append(entry)
+        return results
 
     def _base_payload(self, provider: _Provider, max_new_tokens: int) -> dict:
         payload = {
@@ -230,23 +476,38 @@ class LLMClient:
         answer from being starved.
         """
         scaled = int(max_new_tokens * max(provider.token_scale, 1.0))
-        return max(scaled, provider.token_floor, max_new_tokens)
+        budget = max(scaled, provider.token_floor, max_new_tokens)
+        if provider.token_cap > 0:
+            budget = min(budget, provider.token_cap)
+        return budget
 
     def _reasoning_effort(self, provider: _Provider) -> Optional[str]:
-        """Best-effort thinking reduction for Gemini 3.x reasoning models.
+        """Best-effort thinking reduction for reasoning models.
 
         Lowering reasoning effort frees output budget for actual content,
-        which reduces how often truncation recovery is triggered. The
-        ``reasoning_effort`` field is documented as supported on the
-        Gemini OpenAI-compat endpoint; if the deployed model rejects it
-        with HTTP 400, ``_post_stream`` retries the request without it.
-        Only applied to Gemini 3.x models (never the OrcaRouter fallback).
+        which reduces how often truncation recovery is triggered. Applied to
+        Gemini 3.x and to ``gpt-oss`` models (the keyless OVH/LLM7 tier):
+        both accept the field. Any provider that rejects it with HTTP 400 is
+        retried automatically without it by ``_post_stream``.
         """
-        if not provider.model.startswith("gemini-3"):
+        model = provider.model.lower()
+        if not (model.startswith("gemini-3") or "gpt-oss" in model):
             return None
         if self.config.reasoning_effort is not None:
             return self.config.reasoning_effort or None
         return "low"
+
+    # Anonymous tiers get a shorter read timeout than keyed providers: a
+    # stalled free endpoint must not hold a stage for the full configured
+    # 5-minute timeout when the next tier could answer in seconds.
+    KEYLESS_READ_TIMEOUT_S = 120
+
+    def _request_timeout(self, provider: _Provider) -> tuple[int, int]:
+        """(connect, read) timeout for one request to ``provider``."""
+        read = self.config.timeout_s
+        if provider.keyless:
+            read = min(read, self.KEYLESS_READ_TIMEOUT_S)
+        return (30, read)
 
     def _post_stream(self, provider: _Provider, payload: dict):
         """POST + classify. Returns (content, finish_reason, saw_done, tokens)."""
@@ -255,7 +516,7 @@ class LLMClient:
             headers=provider.headers,
             json=payload,
             stream=True,
-            timeout=(30, self.config.timeout_s),
+            timeout=self._request_timeout(provider),
         )
 
         if response.status_code == 200:
@@ -274,13 +535,28 @@ class LLMClient:
                 headers=provider.headers,
                 json=clean,
                 stream=True,
-                timeout=(30, self.config.timeout_s),
+                timeout=self._request_timeout(provider),
             )
             if response.status_code == 200:
                 return self._consume_stream(response)
             full_body = response.text
             body = full_body[:300].replace("\n", " ")
             error_code, error_reason = self._parse_error_meta(full_body)
+
+        # Input-size failures are permanent for this prompt: retrying the
+        # identical body can never succeed, so move to the next provider with
+        # a message that explains what to do.
+        lowered_body = full_body.lower()
+        if response.status_code == 413 or any(
+            marker in lowered_body for marker in _INPUT_TOO_LONG_MARKERS
+        ):
+            raise ProviderAccessError(
+                f"The prompt is too long for {provider.name} "
+                f"({provider.model}): {body}. Late simulation stages inject "
+                f"every earlier output, which outgrows the anonymous free "
+                f"tiers. Add a free API key for this provider or a keyed tier "
+                f"such as GROQ_API_KEY to handle long-context stages."
+            )
 
         # OrcaRouter free-tier entitlement: permanent, retrying cannot help.
         if (
@@ -559,13 +835,20 @@ class LLMClient:
         """
         max_retries = max_retries or self.config.max_retries
         provider_failures: list[str] = []
+        providers = self._ordered_providers()
 
-        for index, provider in enumerate(self._providers):
-            is_last = index == len(self._providers) - 1
+        for index, provider in enumerate(providers):
+            is_last = index == len(providers) - 1
             try:
-                return self._generate_with_provider(
+                response = self._generate_with_provider(
                     provider, prompt, max_new_tokens, max_retries
                 )
+                # Round-robin across the OVH models: their limits are per-IP
+                # *per model*, so spreading stages over the three models keeps
+                # each one under its requests-per-minute allowance.
+                if provider.name.startswith("ovh"):
+                    self._keyless_offset += 1
+                return response
             except (
                 QuotaExhaustedError,
                 LLMConfigError,
@@ -579,17 +862,39 @@ class LLMClient:
                     # surfacing EVERY provider's failure — otherwise the last
                     # provider's error hides why the earlier ones failed.
                     raise type(exc)(
-                        f"All {len(self._providers)} LLM providers failed:\n{detail}"
+                        f"All {len(providers)} LLM providers failed:\n{detail}"
                     ) from exc
                 self._log_status(
                     -1,
                     f"{provider.name} [{provider.model}] failed "
                     f"({type(exc).__name__}); falling back to "
-                    f"{self._providers[index + 1].name} "
-                    f"[{self._providers[index + 1].model}]",
+                    f"{providers[index + 1].name} "
+                    f"[{providers[index + 1].model}]",
                 )
 
         raise RuntimeError("No LLM providers configured")
+
+    def _ordered_providers(self) -> list[_Provider]:
+        """
+        Return the chain with the OVH models rotated by one position.
+
+        OVHcloud's anonymous tier allows 2 requests/minute per IP **per
+        model**, so always starting at the same model wastes stages on a 429
+        while the others are idle. Only the OVH group is rotated: Pollinations
+        (a single endpoint with its own 45 s cooldown) stays first, and the
+        keyed providers keep their configured priority.
+        """
+        providers = list(self._providers)
+        ovh_indexes = [
+            i for i, p in enumerate(providers) if p.name.startswith("ovh")
+        ]
+        if len(ovh_indexes) > 1:
+            ovh = [providers[i] for i in ovh_indexes]
+            offset = self._keyless_offset % len(ovh)
+            rotated = ovh[offset:] + ovh[:offset]
+            for index, provider in zip(ovh_indexes, rotated):
+                providers[index] = provider
+        return providers
 
     def _generate_with_provider(
         self,
@@ -600,8 +905,24 @@ class LLMClient:
     ) -> LLMResponse:
         """Run the full retry + continuation loop against one provider."""
         failures: list[str] = []
+        # Anonymous tiers are rate-limited per IP and shared on hosted
+        # platforms: retrying a 429 immediately only burns time, so give them
+        # a single attempt and move to the next provider.
+        attempt_limit = 1 if provider.keyless else max_retries
 
-        for attempt in range(1, max_retries + 1):
+        # Input ceiling of the anonymous tier: a too-long prompt is always a
+        # 413, so skip the tier instead of spending a request on it. Late
+        # stages inject every earlier output and outgrow these caps.
+        if provider.max_prompt_chars and len(prompt) > provider.max_prompt_chars:
+            raise LLMConfigError(
+                f"prompt is {len(prompt):,} characters, above the "
+                f"{provider.max_prompt_chars:,}-character anonymous cap of "
+                f"{provider.name}. The provider would reject it with HTTP 413. "
+                f"Add a free API key for this provider (or a keyed tier such "
+                f"as GROQ_API_KEY) to handle long-context stages."
+            )
+
+        for attempt in range(1, attempt_limit + 1):
             try:
                 payload = self._base_payload(provider, max_new_tokens)
                 payload["messages"] = [{"role": "user", "content": prompt}]
@@ -620,7 +941,7 @@ class LLMClient:
                     not content
                     and saw_reasoning
                     and finish_reason == "length"
-                    and attempt < max_retries
+                    and attempt < attempt_limit
                 ):
                     self._log_status(
                         attempt,
@@ -675,7 +996,7 @@ class LLMClient:
                     continuations += 1
 
                 # Guard against intentionally empty responses
-                if not content and attempt < max_retries:
+                if not content and attempt < attempt_limit:
                     self._log_status(attempt, 0, empty=True)
                     failures.append("empty response")
                     time.sleep(self._backoff_delay(attempt, None))
@@ -693,23 +1014,32 @@ class LLMClient:
                 raise
             except TransientAPIError as exc:
                 delay = self._backoff_delay(attempt, exc.retry_after)
-                self._log_status(attempt, f"transient ({exc}); waiting {delay:.1f}s")
-                failures.append(str(exc))
-                if attempt < max_retries:
+                if attempt < attempt_limit:
+                    self._log_status(
+                        attempt, f"transient ({exc}); waiting {delay:.1f}s"
+                    )
                     time.sleep(delay)
+                else:
+                    # Anonymous tiers get one attempt: log the reason without
+                    # pretending a retry is coming.
+                    self._log_status(
+                        attempt,
+                        f"transient ({exc}); no retry on an anonymous tier",
+                    )
+                failures.append(str(exc))
             except requests.exceptions.Timeout:
                 self._log_status(attempt, "timeout")
                 failures.append("timeout")
-                if attempt < max_retries:
+                if attempt < attempt_limit:
                     time.sleep(self._backoff_delay(attempt, None))
             except Exception as exc:
                 self._log_status(attempt, f"error:{exc!r}")
                 failures.append(f"error:{exc!r}")
-                if attempt < max_retries:
+                if attempt < attempt_limit:
                     time.sleep(self._backoff_delay(attempt, None))
 
         raise RuntimeError(
-            f"LLM call failed after {max_retries} attempts "
+            f"LLM call failed after {attempt_limit} attempts "
             f"(provider={provider.name}, url={provider.base_url}, "
             f"model={provider.model}): {failures}"
         )
