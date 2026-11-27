@@ -190,7 +190,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
 â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
-â”œâ”€â”€ tests/                        # 113 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 114 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -308,7 +308,8 @@ moves to the next provider on quota exhaustion, a bad key (401), a retired model
 1. Gemini              GEMINI_API_KEY / GEMINI_API_KEYS
    (every model × every key, model-major)
 2. Free cloud catalog  built in — free keys first, then keyless
-   ├─ keyed:    GROQ_API_KEY, GIGACHAT_AUTHORIZATION_KEY (RU),
+   ├─ keyed:    GROQ_API_KEY, TOKENROUTER_KEY (free DeepSeek V4.1 Flash),
+   │            GIGACHAT_AUTHORIZATION_KEY (RU),
    │            OPENROUTER_API_KEY, NVIDIA_API_KEY,
    │            ZAI_API_KEY, COHERE_API_KEY, AXFORGE_API_KEY, GONKA_API_KEY,
    │            RUNCRATE_API_KEY, MODELSCOPE_API_KEY,
@@ -345,6 +346,7 @@ separately because every Western tier geo-blocks Russia.
 | Provider | Key | Free allowance | Notes |
 |----------|-----|----------------|-------|
 | **Groq** | `GROQ_API_KEY` | 200K tokens/day, 1,000 req/day | **Best first choice** — no credit card, enough for ~15–20 runs/day |
+| **TokenRouter** | `TOKENROUTER_KEY` | free `deepseek/deepseek-v4.1-flash` | OpenAI-compatible router, SSE. Tried before GigaChat because the free DeepSeek model follows the schemas far better than the small GigaChat tier. It is a **quality tier, not a speed tier**: thinking runs ~1.5–5k tokens, so one stage takes 1–3 min. `LLM_DISABLE_PROVIDERS=tokenrouter` restores the fast GigaChat-first order; `TOKENROUTER_MODEL` overrides the dated id when it moves |
 | **GigaChat** (Sber, 🇷🇺) | `GIGACHAT_AUTHORIZATION_KEY` | **365M tokens / 12 months** (250M Lite + 40M Pro + 25M Max + 50M Ultra) | **The option that works from Russia** — no card, no VPN, 128K context, 8K output. OAuth token + bundled Russian Trusted Root CA |
 | NVIDIA NIM | `NVIDIA_API_KEY` | ~40 RPM | Developer signup (phone verification) |
 | OpenRouter | `OPENROUTER_API_KEY` | 50 req/day on `:free` models | 1,000 req/day after a one-time $10 top-up |
@@ -498,9 +500,9 @@ pytest tests/ -v
 | `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs, manifest files), SMART validators, per-stage dispatch | 26 |
 | `test_renderer.py` | Jinja2 rendering (EN + RU sets), context injection, sanitizer | 7 |
 | `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, post-generation validation, CrewAI assembly | 20 |
-| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, diagnostics | 60 |
+| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, reasoning-effort opt-in, diagnostics | 61 |
 
-**113 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+**114 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
 stack; everything else runs on `requirements.txt`. The suite blanks
 `_resolve_env_key`, so a real key in `.env` never changes the expected chain.
 

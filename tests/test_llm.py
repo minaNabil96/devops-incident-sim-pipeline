@@ -19,6 +19,7 @@ from src.core.llm import (
     ProviderAccessError,
     QuotaExhaustedError,
     TransientAPIError,
+    _Provider,
 )
 
 
@@ -1110,6 +1111,50 @@ def test_extra_provider_in_chain():
     payload = c._base_payload(c._providers[1], 1000)
     assert payload["max_tokens"] == 1000, payload["max_tokens"]
     print("[OK] test_extra_provider_in_chain")
+
+
+# ---------------------------------------------------------------------------
+# Test 40b: reasoning_effort is opt-in, and the budget cap is honoured
+# ---------------------------------------------------------------------------
+def test_reasoning_effort_is_opt_in_and_capped():
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=["k1"]):
+        c = LLMClient(cfg)
+
+    router = _Provider(
+        name="tokenrouter",
+        base_url="http://tr",
+        model="deepseek/deepseek-v4.1-flash-1017-free",
+        headers={},
+        is_reasoning_model=True,
+        token_scale=3.0,
+        token_floor=8000,
+        token_cap=6000,
+        accepts_reasoning_effort=True,
+    )
+    payload = c._base_payload(router, 6000)
+    # 6000 * 3 would be 18000; the advertised cap wins, or the model thinks
+    # until the budget is gone and returns an empty answer.
+    assert payload["max_tokens"] == 6000, payload["max_tokens"]
+    assert payload["reasoning_effort"] == "low", payload
+
+    # A DeepSeek router that rejects the field must never receive it.
+    other = _Provider(
+        name="orcarouter",
+        base_url="http://o",
+        model="deepseek/deepseek-v4-flash-free",
+        headers={},
+        is_reasoning_model=True,
+        token_scale=3.0,
+        token_floor=8000,
+    )
+    assert "reasoning_effort" not in c._base_payload(other, 1000)
+    print("[OK] test_reasoning_effort_is_opt_in_and_capped")
 
 
 # ---------------------------------------------------------------------------

@@ -115,6 +115,9 @@ class _Provider:
     verify: object = True
     # GigaChat rejects / ignores OpenAI's stream_options field.
     supports_stream_options: bool = True
+    # True when the endpoint honours ``reasoning_effort``. Opt-in per provider:
+    # some routers reject the field with HTTP 400.
+    accepts_reasoning_effort: bool = False
     # ``time.monotonic()`` deadline until which the provider is skipped.
     # Set when the endpoint reports an error that cannot recover within the
     # run (quota exhausted, rejected key, silent stream), so later stages do
@@ -240,6 +243,9 @@ def build_providers(config: APIConfig) -> list[_Provider]:
                 ),
                 verify=gigachat_verify_setting() if is_gigachat else True,
                 supports_stream_options=not is_gigachat,
+                accepts_reasoning_effort=bool(
+                    entry.get("accepts_reasoning_effort")
+                ),
             )
         )
     # User-provided free keys are far more reliable than the anonymous
@@ -536,6 +542,10 @@ class LLMClient:
         retried automatically without it by ``_post_stream``.
         """
         model = provider.model.lower()
+        if provider.accepts_reasoning_effort:
+            if self.config.reasoning_effort is not None:
+                return self.config.reasoning_effort or None
+            return "low"
         if not (model.startswith("gemini-3") or "gpt-oss" in model):
             return None
         if self.config.reasoning_effort is not None:

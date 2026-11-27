@@ -43,6 +43,11 @@ class CloudProvider:
     keyless: bool = False
     reasoning: bool = True  # hidden thinking: needs a larger token budget
     max_output_tokens: int = 0  # 0 => unknown, pass the stage budget through
+    # Some OpenAI-compatible routers honour ``reasoning_effort`` and some
+    # reject it with HTTP 400. Opt in per provider so the client only sends the
+    # field where it is accepted (TokenRouter's DeepSeek thinks until the
+    # budget is exhausted without it).
+    accepts_reasoning_effort: bool = False
     # Anonymous tiers cap the *input* too; 0 => unknown / not enforced here.
     # ``build_providers`` applies this only while the tier is used anonymously.
     max_prompt_chars: int = 0
@@ -258,6 +263,25 @@ CATALOG: tuple[CloudProvider, ...] = (
         reasoning=True,
         max_output_tokens=16000,
         notes="Requires Alibaba Cloud binding + real-name verification.",
+    ),
+    # TokenRouter routes to DeepSeek V4.1 Flash on a free tier. It answers in
+    # ~2 s and, unlike the small GigaChat tier, writes the full evidence set and
+    # executable commands, so it is tried before the RF fallback. Its free
+    # model id is dated ("-1017"); override with TOKENROUTER_MODEL when it moves.
+    CloudProvider(
+        name="tokenrouter",
+        country="US",
+        base_url="https://api.tokenrouter.com/v1",
+        model="deepseek/deepseek-v4.1-flash-1017-free",
+        docs_url="https://www.tokenrouter.com/",
+        env_key="TOKENROUTER_KEY",
+        reasoning=True,
+        # Without reasoning_effort this model thinks until max_tokens is gone
+        # and returns an empty answer; with "low" it spends ~1.5k tokens
+        # thinking and then writes. The cap keeps a run bounded.
+        accepts_reasoning_effort=True,
+        max_output_tokens=6000,
+        notes="Free DeepSeek V4.1 Flash tier; OpenAI-compatible, SSE.",
     ),
     # Russian users cannot register with the Western tiers above (Groq and
     # friends are geo-blocked). GigaChat is the free, Russia-friendly option:

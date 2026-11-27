@@ -36,7 +36,9 @@ Generate a complete post-mortem report with these sections:
 7. Action Items — exactly {{action_items_count}} SMART items (table with ID, Description, Owner, Priority, Due Date)
 
    The table MUST have the header row
-   `| ID | Description | Owner | Priority | Due Date |` and one row per item.
+   `| ID | Description | Owner | Priority | Due Date |` and exactly
+   {{action_items_count}} data rows — not one more, not one fewer. If you have
+   more candidates, keep the {{action_items_count}} most important.
    - Description starts with an imperative verb (Implement, Deploy, Harden, Automate, …).
    - Due Date uses the ISO format YYYY-MM-DD (for example 2024-06-07).
 
@@ -48,7 +50,11 @@ Generate a complete post-mortem report with these sections:
 9. Appendix: Key Metrics (MTTR, peak error rate, affected users)
 
 CONSTRAINTS:
-- Blameless mode == "strict": use ONLY team names, NEVER individual employee names
+- All NINE sections are mandatory, each exactly once, in the order above. Never
+  omit section 9 (Appendix: Key Metrics), never merge two sections, never renumber.
+- Blameless mode == "strict": use ONLY team or role names (SRE On-call, Platform
+  Team, Database Team). NEVER an individual employee name — not in the metadata,
+  not in Owners, not in examples, not in the lessons learned.
 - Action items must be SMART: Specific, Measurable, Achievable, Relevant, Time-bound
 - Synthesize information from ALL six preceding stages
 - Duration in Metadata and Timeline MUST match {{impact_duration}} exactly

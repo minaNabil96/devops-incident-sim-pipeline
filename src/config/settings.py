@@ -311,6 +311,7 @@ def _resolve_catalog_providers(
                 "reasoning": entry.reasoning,
                 "max_output_tokens": entry.max_output_tokens,
                 "max_prompt_chars": entry.max_prompt_chars,
+                "accepts_reasoning_effort": entry.accepts_reasoning_effort,
                 # GigaChat needs an OAuth token exchange plus the Russian
                 # Trusted Root CA; everything else is a static bearer key.
                 "auth": "gigachat" if entry.name == "gigachat" else "",

@@ -22,6 +22,9 @@ INSTRUCTIONS:
 - If alert_count > 1, simulate an alert storm with escalating severity
 - Also provide a human-readable PagerDuty-style notification summary
 - All Kubernetes namespaces in the alert labels MUST be exactly "production" (do not use securebank-prod or other names).
+- Every alert's "labels" object MUST contain the key "namespace" with the value
+  "production", and "commonLabels" MUST contain "namespace": "production" too.
+  Omitting the key is a schema violation, not a default.
 - Output ONLY a single JSON object in the exact Alertmanager schema. DO NOT output Prometheus YAML or PagerDuty JSON.
 - The "namespace" label in the JSON MUST be exactly "production" (do not use "payments" or any other name).
 - Ensure the JSON is fully closed and valid.

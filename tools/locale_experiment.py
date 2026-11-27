@@ -8,8 +8,9 @@ English templates (src/prompts/*.j2) and once with the Russian translations
 prompt and output for scoring.
 
 Usage:
-    python tools/locale_experiment.py --locale en --model GigaChat-2
-    python tools/locale_experiment.py --locale ru --model GigaChat-2
+    python tools/locale_experiment.py --locale en --provider tokenrouter
+    python tools/locale_experiment.py --locale ru --provider tokenrouter
+    python tools/locale_experiment.py --locale en --provider gigachat --model GigaChat-2
 
 The provider chain is cut down to GigaChat only, so a locale run can never
 silently fall back to a different model and invalidate the comparison.
@@ -81,7 +82,8 @@ CAUSE_KEY = {
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--locale", choices=["en", "ru"], required=True)
-    parser.add_argument("--model", default="GigaChat-2")
+    parser.add_argument("--provider", default="gigachat")
+    parser.add_argument("--model", default="")
     parser.add_argument("--out", default="")
     parser.add_argument(
         "--cause-to-stage4",
@@ -99,15 +101,16 @@ def main() -> int:
 
     env = build_env(args.locale)
     client = LLMClient()
-    gigachat = [p for p in client._providers if p.name == "gigachat"]  # noqa: SLF001
-    if not gigachat:
-        print("GigaChat is not configured (GIGACHAT_AUTHORIZATION_KEY).")
+    target = [p for p in client._providers if p.name == args.provider]  # noqa: SLF001
+    if not target:
+        print(f"Provider {args.provider!r} is not configured.")
         return 2
-    provider = gigachat[0]
-    provider.model = args.model
+    provider = target[0]
+    model = args.model or provider.model
+    provider.model = model
     client._providers = [provider]  # noqa: SLF001 - single-model comparison
 
-    tag = args.out or f"locale_{args.locale}_{args.model.replace('/', '-')}"
+    tag = args.out or f"locale_{args.locale}_{model.replace('/', '-')}"
     out_dir = _ROOT / "outputs" / tag
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -154,7 +157,7 @@ def main() -> int:
 
     total = {
         "locale": args.locale,
-        "model": args.model,
+        "model": model,
         "stages": stages,
         "tokens": sum(s["tokens"] for s in stages),
         "seconds": round(time.time() - started, 1),

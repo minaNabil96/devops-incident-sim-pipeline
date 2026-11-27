@@ -27,10 +27,19 @@ Rollback:
 ```
 
 CONSTRAINTS:
+- This stage FIXES the incident. Every horizon must contain at least TWO commands
+  that change the system: kubectl apply/patch/scale/set/rollout/delete,
+  redis-cli CONFIG SET / FLUSHALL, or helm rollback.
+- Read-only commands (get, describe, logs, top, exec used only to inspect) belong
+  to the triage stage. Do not spend a horizon on them. The first horizon MUST
+  restore service to users (rollback, scale out, rate limit, purge the cache),
+  not gather more data.
+- Provide at least four changing commands in total.
 - If risk_tolerance == "low": add --dry-run=client preview before each change
 - All namespaces MUST be "production" (not securebank-prod or other names)
 - All pod names, deployment names must match the scenario context
-- Label any destructive step with: # WARNING: destructive operation
+- Label any destructive step with: # WARNING: destructive operation — and never
+  put that label on a read-only command
 - If include_rollback == "yes": provide rollback for EVERY change
 - Each horizon must be independently executable
 - Use exact kubectl syntax from Kubernetes 1.27
