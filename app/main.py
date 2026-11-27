@@ -18,8 +18,8 @@ from pathlib import Path
 # Build marker: bump when shipping deploy-relevant changes. Visible in the
 # sidebar so it is immediately obvious whether the deployed code is current.
 APP_BUILD = (
-    "free-cloud-catalog v2 — Gemini → keyed free tiers → keyless "
-    "(auto-compacted) → FreeLLMAPI → extras → fallback"
+    "free-cloud-catalog v3 — Gemini → keyed free tiers (incl. GigaChat RU) → "
+    "keyless (auto-compacted) → FreeLLMAPI → extras → fallback"
 )
 
 # Ensure the project root is importable regardless of launch directory
@@ -105,7 +105,9 @@ def render_provider_diagnostics() -> None:
         )
         st.caption(
             "Tip: a free `GROQ_API_KEY` (200K tokens/day) is the most reliable "
-            "tier — add it under Settings → Secrets."
+            "tier — add it under Settings → Secrets. **In Russia**, use "
+            "`GIGACHAT_AUTHORIZATION_KEY` instead (Sber freemium: 365M tokens "
+            "for 12 months, no card, no VPN)."
         )
         if st.button("Test providers", use_container_width=True, key="probe_btn"):
             try:
@@ -217,8 +219,9 @@ def render_sidebar() -> dict[str, Any]:
             st.sidebar.warning(
                 "Only anonymous free tiers are configured. They need no account "
                 "but are rate-limited per IP and cap the prompt size, so a full "
-                "run may stop at a late stage. Add a free `GROQ_API_KEY` under "
-                "**Settings → Secrets** for a guaranteed chain.",
+                "run may stop at a late stage. Add a free `GROQ_API_KEY` (or "
+                "`GIGACHAT_AUTHORIZATION_KEY` in Russia) under **Settings → "
+                "Secrets** for a guaranteed chain.",
                 icon="⚠️",
             )
     except Exception:  # noqa: BLE001 - diagnostics must never break the app
@@ -526,7 +529,8 @@ def render_main_content(params: dict[str, Any]) -> None:
             "being rate-limited. Late stages also outgrow the anonymous prompt "
             "caps (Pollinations: 16K characters). Adding a free GROQ_API_KEY "
             "under **Settings → Secrets** (200K tokens/day) is the most "
-            "reliable fix."
+            "reliable fix; in Russia use GIGACHAT_AUTHORIZATION_KEY (Sber "
+            "freemium: 365M tokens / 12 months, no card) instead."
         )
 
     if st.session_state.is_running:

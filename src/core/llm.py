@@ -27,7 +27,7 @@ import re
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from typing import Optional
+from typing import Callable, Optional
 
 import requests
 
@@ -38,6 +38,11 @@ from src.config.settings import (
     _resolve_catalog_providers,
     _resolve_fallback_api_key,
     _resolve_freellmapi_api_key,
+)
+from src.core.gigachat import (
+    GigaChatAuthError,
+    headers_provider as gigachat_headers_provider,
+    verify_setting as gigachat_verify_setting,
 )
 
 
@@ -102,6 +107,20 @@ class _Provider:
     # A prompt above it can only ever return 413, so the client skips the
     # provider without a request instead of wasting the tier's allowance.
     max_prompt_chars: int = 0
+    # Dynamic auth (GigaChat): called per request to mint a fresh Bearer
+    # header from a short-lived OAuth token. When set, ``headers`` is unused.
+    headers_provider: Optional[Callable[[], dict]] = None
+    # ``requests`` verify argument: True (system CA), a CA-bundle path, or
+    # False. GigaChat passes the bundled Russian Trusted Root CA.
+    verify: object = True
+    # GigaChat rejects / ignores OpenAI's stream_options field.
+    supports_stream_options: bool = True
+
+    def auth_headers(self) -> dict:
+        """Headers for the next request, refreshing OAuth tokens as needed."""
+        if self.headers_provider is not None:
+            return self.headers_provider()
+        return dict(self.headers)
 
 
 _QUOTA_MARKERS = (
@@ -188,6 +207,7 @@ def build_providers(config: APIConfig) -> list[_Provider]:
         # authenticate with it when present, otherwise go anonymous.
         api_key = entry.get("api_key") or ""
         anonymous = bool(entry["keyless"]) and not api_key
+        is_gigachat = entry.get("auth") == "gigachat"
         catalog_providers.append(
             _Provider(
                 name=entry["name"],
@@ -195,7 +215,7 @@ def build_providers(config: APIConfig) -> list[_Provider]:
                 model=entry["model"],
                 headers=(
                     {"Content-Type": "application/json"}
-                    if anonymous
+                    if anonymous or is_gigachat
                     else _auth_headers(api_key)
                 ),
                 is_reasoning_model=bool(entry["reasoning"]),
@@ -206,6 +226,15 @@ def build_providers(config: APIConfig) -> list[_Provider]:
                 max_prompt_chars=(
                     int(entry.get("max_prompt_chars") or 0) if anonymous else 0
                 ),
+                headers_provider=(
+                    gigachat_headers_provider(
+                        api_key, entry.get("scope") or "GIGACHAT_API_PERS"
+                    )
+                    if is_gigachat
+                    else None
+                ),
+                verify=gigachat_verify_setting() if is_gigachat else True,
+                supports_stream_options=not is_gigachat,
             )
         )
     # User-provided free keys are far more reliable than the anonymous
@@ -435,9 +464,10 @@ class LLMClient:
             try:
                 response = requests.post(
                     provider.base_url,
-                    headers=provider.headers,
+                    headers=provider.auth_headers(),
                     json=payload,
                     timeout=(10, timeout_s),
+                    verify=provider.verify,
                 )
                 entry["status"] = response.status_code
                 entry["ok"] = response.status_code == 200
@@ -455,11 +485,12 @@ class LLMClient:
             "temperature": self.config.temperature,
             "top_p": self.config.top_p,
             "stream": True,
+        }
+        if provider.supports_stream_options:
             # Ask for a real usage summary in the final SSE chunk so token
             # counts reflect the provider's own accounting rather than a
             # per-chunk proxy (which reads 0 when content arrives in one chunk).
-            "stream_options": {"include_usage": True},
-        }
+            payload["stream_options"] = {"include_usage": True}
         effort = self._reasoning_effort(provider)
         if effort:
             payload["reasoning_effort"] = effort
@@ -513,10 +544,11 @@ class LLMClient:
         """POST + classify. Returns (content, finish_reason, saw_done, tokens)."""
         response = requests.post(
             provider.base_url,
-            headers=provider.headers,
+            headers=provider.auth_headers(),
             json=payload,
             stream=True,
             timeout=self._request_timeout(provider),
+            verify=provider.verify,
         )
 
         if response.status_code == 200:
@@ -532,10 +564,11 @@ class LLMClient:
             self._log_status(-1, "400 retrying without reasoning_effort")
             response = requests.post(
                 provider.base_url,
-                headers=provider.headers,
+                headers=provider.auth_headers(),
                 json=clean,
                 stream=True,
                 timeout=self._request_timeout(provider),
+                verify=provider.verify,
             )
             if response.status_code == 200:
                 return self._consume_stream(response)
@@ -1012,6 +1045,10 @@ class LLMClient:
 
             except (QuotaExhaustedError, LLMConfigError, ProviderAccessError):
                 raise
+            except GigaChatAuthError as exc:
+                # A rejected authorization key cannot recover by retrying:
+                # fail this provider fast and let the chain move on.
+                raise ProviderAccessError(str(exc)) from exc
             except TransientAPIError as exc:
                 delay = self._backoff_delay(attempt, exc.retry_after)
                 if attempt < attempt_limit:

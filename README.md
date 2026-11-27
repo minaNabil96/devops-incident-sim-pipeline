@@ -172,6 +172,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â”‚   â””â”€â”€ provider_catalog.py  # Free cloud provider catalog (no self-hosting)
 â”‚   â”œâ”€â”€ core/
 â”‚   â”‚   â”œâ”€â”€ llm.py                # SSE streaming LLM client + regex sanitizer
+â”‚   â”‚   â”œâ”€â”€ gigachat.py           # GigaChat OAuth token + RU Trusted Root CA
 â”‚   â”‚   â””â”€â”€ renderer.py           # Jinja2 template loader/renderer
 â”‚   â”œâ”€â”€ prompts/                  # 7 .j2 Jinja2 templates
 â”‚   â”‚   â”œâ”€â”€ stage_0_scenario.j2
@@ -188,7 +189,8 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â”‚   â””â”€â”€ template_tools.py     # CrewAI tool wrappers
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
-â”œâ”€â”€ tests/                        # 81 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
+â”œâ”€â”€ tests/                        # 89 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -204,6 +206,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 - Python 3.12+
 - **Any one** LLM provider — the chain is built from whatever keys exist:
   - *(Recommended)* A free [Groq](https://console.groq.com/keys) key (`GROQ_API_KEY`) — no credit card, 200K tokens/day (≈15–20 full simulations)
+  - **In Russia**, a free GigaChat key instead (`GIGACHAT_AUTHORIZATION_KEY`) — 365M tokens for 12 months, no card, no VPN (see [Deploying from Russia](#deploying-from-russia--use-gigachat))
   - A Google Gemini API key (`GEMINI_API_KEY`) — get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
   - Other free cloud keys: `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `ZAI_API_KEY`, `COHERE_API_KEY` … (see [Free cloud catalog](#free-cloud-catalog--the-recommended-fix))
   - **No key at all** also works on a best-effort basis: the built-in keyless
@@ -305,7 +308,8 @@ moves to the next provider on quota exhaustion, a bad key (401), a retired model
 1. Gemini              GEMINI_API_KEY / GEMINI_API_KEYS
    (every model × every key, model-major)
 2. Free cloud catalog  built in — free keys first, then keyless
-   ├─ keyed:    GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY,
+   ├─ keyed:    GROQ_API_KEY, GIGACHAT_AUTHORIZATION_KEY (RU),
+   │            OPENROUTER_API_KEY, NVIDIA_API_KEY,
    │            ZAI_API_KEY, COHERE_API_KEY, AXFORGE_API_KEY, GONKA_API_KEY,
    │            RUNCRATE_API_KEY, MODELSCOPE_API_KEY,
    │            CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
@@ -328,11 +332,13 @@ The catalog is built from the curated free-tier lists
 ([awesome-free-llm-apis](https://github.com/mnfst/awesome-free-llm-apis),
 [awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis))
 and every endpoint is public — **no localhost, no self-hosting, works on
-Streamlit Community Cloud**.
+Streamlit Community Cloud**. GigaChat is not on those lists: it was added
+separately because every Western tier geo-blocks Russia.
 
 | Provider | Key | Free allowance | Notes |
 |----------|-----|----------------|-------|
 | **Groq** | `GROQ_API_KEY` | 200K tokens/day, 1,000 req/day | **Best first choice** — no credit card, enough for ~15–20 runs/day |
+| **GigaChat** (Sber, 🇷🇺) | `GIGACHAT_AUTHORIZATION_KEY` | **365M tokens / 12 months** (250M Lite + 40M Pro + 25M Max + 50M Ultra) | **The option that works from Russia** — no card, no VPN, 128K context, 8K output. OAuth token + bundled Russian Trusted Root CA |
 | NVIDIA NIM | `NVIDIA_API_KEY` | ~40 RPM | Developer signup (phone verification) |
 | OpenRouter | `OPENROUTER_API_KEY` | 50 req/day on `:free` models | 1,000 req/day after a one-time $10 top-up |
 | Z.AI | `ZAI_API_KEY` | GLM Flash free forever | 1 concurrent request |
@@ -357,6 +363,32 @@ GROQ_API_KEY   = "gsk_..."  # then this, automatically
 
 Then reboot the app. `python tools/check_providers.py` (or the sidebar's
 **🔌 Provider diagnostics**) confirms which tier is answering.
+
+### Deploying from Russia — use GigaChat
+
+Groq, OpenRouter, NVIDIA and most Western tiers geo-block Russian IPs, so
+their sign-up pages are unreachable there. **GigaChat** (Sber) is the
+Russia-friendly option: free for individuals, no card, no VPN, OpenAI-
+compatible, 128K context.
+
+1. Create an app at [developers.sber.ru/studio](https://developers.sber.ru/studio)
+   with the `GIGACHAT_API_PERS` scope.
+2. Copy the **authorization key** (the Base64 `client_id:client_secret`).
+3. Streamlit Cloud → **Settings → Secrets**:
+
+   ```toml
+   GIGACHAT_AUTHORIZATION_KEY = "..."   # or GIGACHAT_CLIENT_ID + _SECRET
+   # GIGACHAT_MODEL = "GigaChat-2"      # -Pro / -Max / GigaChat-3-Ultra
+   ```
+4. Reboot. The run itself stays on Streamlit's servers — only the key needs to
+   be created from Russia.
+
+GigaChat differs from the other tiers in two ways, both handled in
+`src/core/gigachat.py`: auth is a 30-minute OAuth token refreshed per request,
+and TLS is signed by the **Russian Trusted Root CA**, which is not in
+`certifi`. The CA is bundled at `certs/russian_trusted_ca.pem` and passed as
+the `verify` path for GigaChat calls only. (If the CA is installed OS-wide,
+set `GIGACHAT_VERIFY_SSL=false`.)
 
 > **Why not rely on the keyless tiers alone?** They are genuinely free and
 > need no account, but their quotas are **per IP** and Streamlit Cloud shares
@@ -432,9 +464,9 @@ pytest tests/ -v
 | `test_tools.py` | Alertmanager JSON, kubectl, SMART validators | 12 |
 | `test_renderer.py` | Jinja2 rendering, context injection, sanitizer | 5 |
 | `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, CrewAI assembly | 15 |
-| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, diagnostics | 53 |
+| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, diagnostics | 57 |
 
-**85 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+**89 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
 stack; everything else runs on `requirements.txt`.
 
 ---
@@ -464,6 +496,7 @@ Space Settings â†’ **Variables and secrets**:
 |-----|-------|
 | `GEMINI_API_KEY` | your Google Gemini API key — get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 | `GROQ_API_KEY` | *(recommended)* free Groq key - 200K tokens/day, no card: [console.groq.com/keys](https://console.groq.com/keys) |
+| `GIGACHAT_AUTHORIZATION_KEY` | *(Russia)* free Sber GigaChat authorization key - 365M tokens / 12 months, no card: [developers.sber.ru/studio](https://developers.sber.ru/studio) |
 | `POLLINATIONS_API_KEY` | *(optional)* raises the anonymous 16K-character prompt cap on the keyless Pollinations tier |
 | `OPENROUTER_API_KEY` | *(optional)* another free tier — see [Free cloud catalog](#free-cloud-catalog--the-recommended-fix) |
 

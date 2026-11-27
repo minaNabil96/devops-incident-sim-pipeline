@@ -7,6 +7,7 @@ simulation defaults, and environment management.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -277,6 +278,15 @@ def _resolve_catalog_providers(
         api_key = ""
         if entry.env_key:
             api_key = _resolve_env_key(entry.env_key)
+            # GigaChat also accepts the client id/secret pair directly; the
+            # authorization key is just their Base64 encoding.
+            if not api_key and entry.name == "gigachat":
+                client_id = _resolve_env_key("GIGACHAT_CLIENT_ID")
+                client_secret = _resolve_env_key("GIGACHAT_CLIENT_SECRET")
+                if client_id and client_secret:
+                    api_key = base64.b64encode(
+                        f"{client_id}:{client_secret}".encode("utf-8")
+                    ).decode("ascii")
             # A keyless entry may also accept an optional key that lifts its
             # anonymous limits, so only key-gated entries are skipped.
             if not api_key and not entry.keyless:
@@ -301,6 +311,14 @@ def _resolve_catalog_providers(
                 "reasoning": entry.reasoning,
                 "max_output_tokens": entry.max_output_tokens,
                 "max_prompt_chars": entry.max_prompt_chars,
+                # GigaChat needs an OAuth token exchange plus the Russian
+                # Trusted Root CA; everything else is a static bearer key.
+                "auth": "gigachat" if entry.name == "gigachat" else "",
+                "scope": (
+                    _resolve_env_key("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS"
+                )
+                if entry.name == "gigachat"
+                else "",
             }
         )
     return providers

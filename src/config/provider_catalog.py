@@ -259,6 +259,30 @@ CATALOG: tuple[CloudProvider, ...] = (
         max_output_tokens=16000,
         notes="Requires Alibaba Cloud binding + real-name verification.",
     ),
+    # Russian users cannot register with the Western tiers above (Groq and
+    # friends are geo-blocked). GigaChat is the free, Russia-friendly option:
+    # Sber grants individuals 365M tokens for 12 months (250M Lite / 40M Pro /
+    # 25M Max / 50M Ultra) with no card, a 128K context and an OpenAI-
+    # compatible endpoint. Auth is a 30-minute OAuth token, not a static key,
+    # and TLS uses the Russian Trusted Root CA — both handled by
+    # ``src/core/gigachat.py``.
+    CloudProvider(
+        name="gigachat",
+        country="RU",
+        base_url="https://api.giga.chat/v1",
+        model="GigaChat-2",
+        docs_url=(
+            "https://developers.sber.ru/docs/ru/gigachat/individuals-quickstart"
+        ),
+        env_key="GIGACHAT_AUTHORIZATION_KEY",
+        reasoning=False,
+        max_output_tokens=8192,
+        notes=(
+            "Sber freemium for individuals: 365M tokens / 12 months, 128K "
+            "context, 8K output, 1 concurrent request. Works from Russia, no "
+            "VPN, no card. OAuth token refresh + Russian Trusted Root CA."
+        ),
+    ),
 )
 
 

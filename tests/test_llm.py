@@ -111,7 +111,7 @@ def _build_fallback_client(max_retries=2):
 def test_complete_response():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         return _make_stream_resp(_sse(["Hello", " world"], finish="stop"))
 
@@ -131,7 +131,7 @@ def test_complete_response():
 def test_truncation_continues():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         msgs = json["messages"]
         if len(msgs) == 1:
@@ -155,7 +155,7 @@ def test_truncation_continues():
 def test_quota_exhausted_fails_fast():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         return _err_resp(
             429,
@@ -180,7 +180,7 @@ def test_quota_exhausted_fails_fast():
 def test_transient_429_with_retry_after():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         if len(calls) == 1:
             return _err_resp(
@@ -209,7 +209,7 @@ def test_transient_429_with_retry_after():
 def test_config_error_fails_fast():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         return _err_resp(404, body='{"error":{"code":404,"message":"model not found"}}')
 
@@ -230,7 +230,7 @@ def test_config_error_fails_fast():
 def test_dropped_stream_continues():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         msgs = json["messages"]
         if len(msgs) == 1:
@@ -254,7 +254,7 @@ def test_dropped_stream_continues():
 def test_reasoning_effort_400_fallback():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         if json.get("reasoning_effort"):
             return _err_resp(400, body='{"error":{"message":"unsupported field"}}')
@@ -287,7 +287,7 @@ def test_strip_reasoning_tags():
 def test_5xx_retries_then_succeeds():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         if len(calls) < 2:
             return _err_resp(503, body='{"error":{"message":"unavailable"}}')
@@ -309,7 +309,7 @@ def test_5xx_retries_then_succeeds():
 def test_continuation_quota_propagates():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         msgs = json["messages"]
         if len(msgs) == 1:
@@ -382,7 +382,7 @@ def test_strip_preamble_keeps_legit_intro():
 def test_incomplete_content_continues_even_on_stop():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(json)
         msgs = json["messages"]
         if len(msgs) == 1:
@@ -406,7 +406,7 @@ def test_incomplete_content_continues_even_on_stop():
 def test_fallback_on_primary_quota():
     urls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         urls.append(url)
         if url == "http://primary":
             return _err_resp(
@@ -430,7 +430,7 @@ def test_fallback_on_primary_quota():
 # Test 17: primary exhausts retries (5xx) -> fallback serves the response
 # ---------------------------------------------------------------------------
 def test_fallback_on_primary_persistent_5xx():
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         if url == "http://primary":
             return _err_resp(503, body='{"error":{"message":"unavailable"}}')
         return _make_stream_resp(_sse(["Recovered via fallback"], finish="stop"))
@@ -451,7 +451,7 @@ def test_fallback_on_primary_persistent_5xx():
 def test_fallback_payload_has_no_reasoning_effort():
     payloads = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         payloads.append((url, json))
         if url == "http://primary":
             return _err_resp(
@@ -476,7 +476,7 @@ def test_fallback_payload_has_no_reasoning_effort():
 def test_no_fallback_when_disabled():
     urls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         urls.append(url)
         return _err_resp(
             429,
@@ -500,7 +500,7 @@ def test_no_fallback_when_disabled():
 def test_primary_success_skips_fallback():
     urls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         urls.append(url)
         return _make_stream_resp(_sse(["Primary answer"], finish="stop"))
 
@@ -518,7 +518,7 @@ def test_primary_success_skips_fallback():
 # Test 21: provider usage.completion_tokens is used for the token count
 # ---------------------------------------------------------------------------
 def test_usage_tokens_reported():
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         # single content chunk (chunk_count would be 1) but usage says 128
         return _make_stream_resp(
             _sse(["The full answer in one chunk"], finish="stop", usage_tokens=128)
@@ -537,7 +537,7 @@ def test_usage_tokens_reported():
 # Test 22: single-chunk response without usage still reports > 0 tokens
 # ---------------------------------------------------------------------------
 def test_single_chunk_nonzero_tokens():
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         # One content chunk, no usage summary -> must not report 0 tokens
         return _make_stream_resp(_sse(["hello there general kenobi"], finish="stop"))
 
@@ -556,7 +556,7 @@ def test_single_chunk_nonzero_tokens():
 def test_payload_requests_usage():
     payloads = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         payloads.append(json)
         return _make_stream_resp(_sse(["ok"], finish="stop"))
 
@@ -574,7 +574,7 @@ def test_payload_requests_usage():
 def test_orcarouter_access_denied_fails_fast():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         return _err_resp(
             429,
@@ -608,7 +608,7 @@ def test_orcarouter_access_denied_fails_fast():
 def test_orcarouter_prompt_cap_fails_fast():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         return _err_resp(
             400,
@@ -639,7 +639,7 @@ def test_orcarouter_prompt_cap_fails_fast():
 def test_orcarouter_free_rate_is_transient():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         if len(calls) == 1:
             return _err_resp(
@@ -684,7 +684,7 @@ def test_parse_error_meta():
 def test_gemini_geo_restriction_message():
     calls = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         return _err_resp(
             400,
@@ -710,7 +710,7 @@ def test_gemini_geo_restriction_message():
 def test_gemini_model_chain_falls_through():
     models_called = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         models_called.append(json["model"])
         if json["model"] == "gemini-3.8-flash":
             return _err_resp(404, body='{"error":{"code":404,"message":"model not found"}}')
@@ -756,7 +756,7 @@ def test_gemini_model_chain_property():
 # Test 31: final error lists EVERY provider's failure (not just the last)
 # ---------------------------------------------------------------------------
 def test_error_summary_includes_all_providers():
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         if url == "http://primary":
             return _err_resp(
                 429,
@@ -815,7 +815,7 @@ def test_multiple_gemini_keys_model_major_order():
 def test_second_gemini_key_used_when_first_exhausted():
     seen_auth: list[str] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         seen_auth.append(headers["Authorization"])
         if headers["Authorization"] == "Bearer k1":
             return _err_resp(
@@ -877,7 +877,7 @@ def test_agentrouter_provider_order():
 def test_agentrouter_serves_after_gemini_fails():
     urls: list[str] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         urls.append(url)
         if url == "http://x":
             return _err_resp(
@@ -914,7 +914,7 @@ def test_agentrouter_serves_after_gemini_fails():
 def test_401_fails_fast_and_falls_through():
     calls: list[str] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         if url == "http://x":
             return _err_resp(401, body='{"message":"UNAUTHENTICATED"}')
@@ -980,7 +980,7 @@ def test_freellmapi_provider_order():
 def test_freellmapi_serves_after_gemini_quota():
     seen: list[tuple[str, int]] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         seen.append((url, json["max_tokens"]))
         if url == "http://x":
             return _err_resp(
@@ -1102,7 +1102,7 @@ def test_extra_provider_in_chain():
 def test_unreachable_provider_falls_through():
     calls: list[str] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         calls.append(url)
         if url == "http://freellmapi":
             raise requests.exceptions.ConnectionError("localhost refused")
@@ -1186,7 +1186,7 @@ def test_describe_provider_chain_empty():
 def test_probe_providers_reports_health():
     from src.core.llm import describe_provider_chain
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         if url == "http://x":
             return _err_resp(401, body='{"error":{"message":"invalid key"}}')
         resp = MagicMock()
@@ -1332,7 +1332,7 @@ def test_cloud_catalog_country_and_disable_filters():
 def test_cloud_catalog_serves_after_gemini_quota():
     seen: list[tuple[str, dict]] = []
 
-    def mock(url, headers=None, json=None, stream=None, timeout=None):
+    def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
         seen.append((url, dict(headers or {})))
         if url == "http://x":
             return _err_resp(
@@ -1392,7 +1392,7 @@ def test_cloud_catalog_probe_skips_keyless():
          patch("src.core.llm._resolve_agentrouter_api_key", return_value=""):
         c = LLMClient(cfg)
 
-        def mock(url, headers=None, json=None, stream=None, timeout=None):
+        def mock(url, headers=None, json=None, stream=None, timeout=None, **kwargs):
             return _err_resp(401, body='{"error":{"message":"invalid key"}}')
 
         with patch.object(requests, "post", side_effect=mock) as post:
@@ -1511,6 +1511,194 @@ def test_cloud_catalog_optional_key_lifts_cap():
 
 
 # ---------------------------------------------------------------------------
+# Test 54: GigaChat (Russia-friendly free tier) joins with an OAuth token
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_gigachat_oauth_provider():
+    import src.config.settings as settings_module
+    import src.core.gigachat as gigachat
+
+    gigachat.reset_token_cache()
+
+    def fake_key(name):
+        return "auth-key" if name == "GIGACHAT_AUTHORIZATION_KEY" else ""
+
+    with patch("src.config.settings._resolve_env_key", side_effect=fake_key):
+        entries = settings_module._resolve_catalog_providers()
+
+    entry = next(e for e in entries if e["name"] == "gigachat")
+    assert entry["api_key"] == "auth-key"
+    assert entry["model"] == "GigaChat-2"
+    assert entry["scope"] == "GIGACHAT_API_PERS"
+    assert entry["base_url"] == "https://api.giga.chat/v1/chat/completions"
+
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_catalog_providers", return_value=[entry]):
+        c = LLMClient(cfg)
+
+    provider = c._providers[0]
+    assert provider.name == "gigachat"
+    assert provider.supports_stream_options is False
+    assert str(provider.verify).endswith("russian_trusted_ca.pem")
+
+    token_resp = MagicMock()
+    token_resp.status_code = 200
+    token_resp.json.return_value = {
+        "access_token": "oauth-token",
+        "expires_at": 9_999_999_999_000,
+    }
+    with patch("src.core.gigachat.requests.post", return_value=token_resp) as post:
+        headers = provider.auth_headers()
+        again = provider.auth_headers()
+
+    assert headers["Authorization"] == "Bearer oauth-token"
+    assert headers["Content-Type"] == "application/json"
+    assert again["Authorization"] == "Bearer oauth-token"
+    assert post.call_count == 1, "the token is cached until it expires"
+    kwargs = post.call_args.kwargs
+    assert kwargs["headers"]["Authorization"] == "Basic auth-key"
+    assert kwargs["data"] == {"scope": "GIGACHAT_API_PERS"}
+    print("[OK] test_cloud_catalog_gigachat_oauth_provider")
+
+
+# ---------------------------------------------------------------------------
+# Test 55: GigaChat accepts a client id/secret pair (derives the auth key)
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_gigachat_client_credentials():
+    import base64
+    import src.config.settings as settings_module
+
+    values = {
+        "GIGACHAT_CLIENT_ID": "client-id",
+        "GIGACHAT_CLIENT_SECRET": "client-secret",
+    }
+
+    with patch(
+        "src.config.settings._resolve_env_key",
+        side_effect=lambda name: values.get(name, ""),
+    ):
+        entries = settings_module._resolve_catalog_providers()
+
+    entry = next(e for e in entries if e["name"] == "gigachat")
+    expected = base64.b64encode(b"client-id:client-secret").decode()
+    assert entry["api_key"] == expected
+    print("[OK] test_cloud_catalog_gigachat_client_credentials")
+
+
+# ---------------------------------------------------------------------------
+# Test 56: a rejected GigaChat key fails fast and names the fix
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_gigachat_auth_error_fails_fast():
+    import src.core.gigachat as gigachat
+
+    gigachat.reset_token_cache()
+
+    entry = {
+        "name": "gigachat",
+        "base_url": "https://api.giga.chat/v1/chat/completions",
+        "model": "GigaChat-2",
+        "api_key": "bad-key",
+        "keyless": False,
+        "reasoning": False,
+        "max_output_tokens": 8192,
+        "max_prompt_chars": 0,
+        "auth": "gigachat",
+        "scope": "GIGACHAT_API_PERS",
+    }
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+        max_retries=1,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_catalog_providers", return_value=[entry]):
+        c = LLMClient(cfg)
+
+    token_resp = MagicMock()
+    token_resp.status_code = 401
+    token_resp.text = '{"message":"Unauthorized"}'
+    with patch("src.core.gigachat.requests.post", return_value=token_resp):
+        with pytest.raises(ProviderAccessError) as exc:
+            c.generate("hello", max_new_tokens=10)
+
+    assert "GigaChat rejected the authorization key" in str(exc.value)
+    print("[OK] test_cloud_catalog_gigachat_auth_error_fails_fast")
+
+
+# ---------------------------------------------------------------------------
+# Test 57: a GigaChat run streams without OpenAI-only fields
+# ---------------------------------------------------------------------------
+def test_cloud_catalog_gigachat_streams_without_stream_options():
+    import src.core.gigachat as gigachat
+
+    gigachat.reset_token_cache()
+
+    entry = {
+        "name": "gigachat",
+        "base_url": "https://api.giga.chat/v1/chat/completions",
+        "model": "GigaChat-2",
+        "api_key": "auth-key",
+        "keyless": False,
+        "reasoning": False,
+        "max_output_tokens": 8192,
+        "max_prompt_chars": 0,
+        "auth": "gigachat",
+        "scope": "GIGACHAT_API_PERS",
+    }
+    cfg = APIConfig(
+        base_url="http://x",
+        model="gemini-3.8-flash",
+        gemini_models="",
+        enable_fallback=False,
+        max_retries=1,
+    )
+    with patch("src.core.llm._resolve_api_keys", return_value=[]), \
+         patch("src.core.llm._resolve_freellmapi_api_key", return_value=""), \
+         patch("src.core.llm._resolve_agentrouter_api_key", return_value=""), \
+         patch("src.core.llm._resolve_catalog_providers", return_value=[entry]):
+        c = LLMClient(cfg)
+
+    token_resp = MagicMock()
+    token_resp.status_code = 200
+    token_resp.json.return_value = {
+        "access_token": "oauth-token",
+        "expires_at": 9_999_999_999_000,
+    }
+
+    chat_calls = []
+
+    def fake_post(url, headers=None, json=None, stream=None, timeout=None, **kw):
+        if url == gigachat.TOKEN_URL:
+            return token_resp
+        chat_calls.append({"headers": dict(headers or {}), "payload": dict(json or {}), "kwargs": kw})
+        return _make_stream_resp(_sse(["postmortem text"], finish="stop"))
+
+    with patch("src.core.gigachat.requests.post", side_effect=fake_post), \
+         patch("src.core.llm.requests.post", side_effect=fake_post):
+        resp = c.generate("write a postmortem", max_new_tokens=500)
+
+    assert resp.content == "postmortem text"
+    assert len(chat_calls) == 1
+    call = chat_calls[0]
+    assert call["headers"]["Authorization"] == "Bearer oauth-token"
+    assert "stream_options" not in call["payload"]
+    assert call["payload"]["max_tokens"] <= 8192
+    assert str(call["kwargs"]["verify"]).endswith("russian_trusted_ca.pem")
+    print("[OK] test_cloud_catalog_gigachat_streams_without_stream_options")
+
+
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import src.core.llm as _llm
 
@@ -1575,4 +1763,8 @@ if __name__ == "__main__":
     test_cloud_catalog_rotates_keyless_tier()
     test_cloud_catalog_skips_oversized_prompt()
     test_cloud_catalog_optional_key_lifts_cap()
-    print("\n=== ALL 53 TESTS PASSED ===")
+    test_cloud_catalog_gigachat_oauth_provider()
+    test_cloud_catalog_gigachat_client_credentials()
+    test_cloud_catalog_gigachat_auth_error_fails_fast()
+    test_cloud_catalog_gigachat_streams_without_stream_options()
+    print("\n=== ALL 57 TESTS PASSED ===")

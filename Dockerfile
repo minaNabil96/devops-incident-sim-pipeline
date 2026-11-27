@@ -31,6 +31,7 @@ ENV PYTHONUNBUFFERED=1
 # Copy application code
 COPY src/ ./src/
 COPY app/ ./app/
+COPY certs/ ./certs/
 COPY fonts/ ./fonts/
 
 # Create outputs directory
