@@ -380,7 +380,7 @@ A `Dockerfile` is included for any other container host; `app_port` in the front
 
 ## License
 
-MIT
+MIT — © 2026 Ханна М. Н. (Mina Nabil) and СПбГЭТУ «ЛЭТИ» (Saint Petersburg Electrotechnical University "LETI"). See [LICENSE](LICENSE).
 
 ---
 
