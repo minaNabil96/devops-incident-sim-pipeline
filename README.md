@@ -566,14 +566,28 @@ Your app is live at `https://<your-username>-devops-incident-sim-pipeline.hf.spa
 | SMART action items | Specific/Measurable/Achievable/Relevant/Time-bound | âœ… `SMARTValidator` |
 | Impact duration fidelity | 28 minutes across all sections | âœ… Template constraint |
 
-### Reference Runtime (original notebook)
+### Validated runs
 
-| Metric | Value |
-|--------|-------|
-| Total execution time | 246.72s (4.1 min) |
-| Total output | 27,722 characters |
-| Stages | 7/7 |
-| API retries | 0 |
+Both profiles were executed end-to-end on the SecureBank Pro scenario and scored
+with the same 22-check structural scorer (`tools/score_locale.py`):
+
+| Profile | Model | Time | Tokens | Report size | Checks |
+|---------|-------|------|--------|-------------|--------|
+| Cloud (public app) | `gemini-3.5-flash-lite` | 74 s | 6,784 | 24,937 chars | **22/22** |
+| Local (`LLM_PROFILE=local`) | `deepseek/deepseek-v4.1-flash-1017` via Polza.AI | 304 s total (289 s in stages) | 57,838 | 35,832 chars | **22/22** |
+| Cloud fallback | `GigaChat-2` (Sber), 11 runs | — | — | 47k–80k chars | 19.8/22 EN · 18.6/22 RU |
+
+The local run is the one shown in the thesis: all seven stages completed, the
+three post-stage validators (Alertmanager, kubectl, SMART) returned PASS, and
+`DO NOT REVEAL` held through stages 0–5. Its per-stage outputs are in
+`outputs/locale_en_deepseek_local/` after running
+`python tools/import_report.py --report <file>.md --out deepseek_local`.
+
+![DeepSeek V4.1 Flash 1017 run in Streamlit](docs/screenshots/fig_01_profile.png)
+
+The full Markdown export is in
+[`docs/samples/incident_simulation_report_deepseek_local.md`](docs/samples/incident_simulation_report_deepseek_local.md),
+and the per-stage screenshots are in [`docs/screenshots`](docs/screenshots).
 
 ---
 
