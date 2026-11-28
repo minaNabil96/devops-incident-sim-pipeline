@@ -586,7 +586,7 @@ three post-stage validators (Alertmanager, kubectl, SMART) returned PASS, and
 ![DeepSeek V4.1 Flash 1017 run in Streamlit](docs/screenshots/fig_01_profile.png)
 
 The full Markdown export is in
-[`docs/samples/incident_simulation_report_deepseek_local.md`](docs/samples/incident_simulation_report_deepseek_local.md),
+[`docs/samples/deepseek_local_run.md`](docs/samples/deepseek_local_run.md),
 and the per-stage screenshots are in [`docs/screenshots`](docs/screenshots).
 
 ---
