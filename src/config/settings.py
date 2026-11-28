@@ -332,14 +332,19 @@ class APIConfig(BaseModel):
         "GEMINI_BASE_URL",
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     )
-    model: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     # Ordered Gemini models to attempt before the fallback provider. Google
     # retires Flash models quickly (2.5 -> 404) and the free tier grants a
     # separate daily quota per model, so a chain adds both resilience and
     # free capacity. GEMINI_MODEL is always tried first.
+    #
+    # Order: the two Flash-Lite models lead because the free tier grants them
+    # the highest requests-per-day, which is what a 7-stage x N-run experiment
+    # actually needs. Gemini 3.8 Flash stays third as the quality fallback for
+    # the stages where Lite output is too thin.
     gemini_models: str = os.getenv(
         "GEMINI_MODELS",
-        "gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash",
+        "gemini-3.1-flash-lite,gemini-3.8-flash",
     )
     max_tokens: int = 8192
     temperature: float = 0.1
