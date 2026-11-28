@@ -25,7 +25,8 @@ license: mit
 > *Master's Degree Project — Prompt Engineering & AI Service Development*  
 > *Validated against SPbETU (2026) academic paper — 100% structural compliance*
 
-**Live demo:** https://devops-incident-sim-pipeline.streamlit.app/
+**Live demo:** https://devops-incident-sim-pipeline.streamlit.app/  
+**Thesis (PDF):** [docs/DevOps_PromptEngineering_Report_v2.pdf](docs/DevOps_PromptEngineering_Report_v2.pdf) — 56 pages
 
 ---
 
