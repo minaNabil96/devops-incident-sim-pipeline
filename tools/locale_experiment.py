@@ -90,6 +90,11 @@ def main() -> int:
         action="store_true",
         help="append the trainer answer key to the remediation prompt",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="reuse stage_*.txt already in the output dir instead of regenerating them",
+    )
     args = parser.parse_args()
 
     params = SimulationDefaults().model_dump()
@@ -129,6 +134,28 @@ def main() -> int:
             prompt += CAUSE_KEY[args.locale].format(cause=params["hidden_cause"])
 
         (out_dir / f"{stage_name}.prompt.txt").write_text(prompt, encoding="utf-8")
+
+        saved = out_dir / f"{stage_name}.txt"
+        if args.resume and saved.exists() and saved.stat().st_size > 0:
+            content = saved.read_text(encoding="utf-8")
+            context[f"output_stage_{index}"] = content
+            stages.append(
+                {
+                    "stage": index,
+                    "name": stage_name,
+                    "tokens": 0,
+                    "seconds": 0.0,
+                    "chars": len(content),
+                    "prompt_chars": len(prompt),
+                    "reused": True,
+                }
+            )
+            print(
+                f"[{args.locale}] stage {index} {stage_name}: reused "
+                f"{len(content):,} chars from disk",
+                flush=True,
+            )
+            continue
 
         t0 = time.time()
         response = client.generate(

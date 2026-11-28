@@ -1851,6 +1851,26 @@ def test_all_parked_providers_are_probed_again():
     print("[OK] test_all_parked_providers_are_probed_again")
 
 
+def test_stream_wall_clock_deadline_parks_provider():
+    from src.core.llm import StreamDeadlineExceeded
+
+    resp = MagicMock()
+    resp.iter_lines.return_value = [
+        b'data: {"choices":[{"delta":{"reasoning_content":"still thinking"}}]}'
+    ] * 3
+
+    # Start at t=0, then the second line is observed 601 s later.
+    ticks = iter([0.0, 0.0, 601.0])
+    with patch(
+        "src.core.llm.time.monotonic", side_effect=lambda: next(ticks)
+    ):
+        with pytest.raises(StreamDeadlineExceeded):
+            LLMClient._consume_stream(resp, deadline_s=600.0)
+
+    resp.close.assert_called_once()
+    print("[OK] test_stream_wall_clock_deadline_parks_provider")
+
+
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import src.core.llm as _llm
@@ -1903,6 +1923,7 @@ if __name__ == "__main__":
     test_non_gemini_chain_without_gemini_key()
     test_describe_provider_chain_empty()
     test_probe_providers_reports_health()
+    test_stream_wall_clock_deadline_parks_provider()
 
     from src.config.settings import _resolve_catalog_providers as _catalog
 

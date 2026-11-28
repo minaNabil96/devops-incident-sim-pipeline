@@ -62,6 +62,19 @@ class TransientAPIError(RuntimeError):
         self.retry_after = retry_after
 
 
+class StreamDeadlineExceeded(requests.exceptions.Timeout):
+    """
+    A provider streamed tokens past the wall-clock deadline for one request.
+
+    A read timeout only fires when the socket goes silent; a provider that
+    emits a reasoning token every few seconds keeps the socket alive forever.
+    TokenRouter's free DeepSeek did exactly that, so a stage could hang for
+    hours without ever tripping ``timeout=(30, 300)``. Subclassing
+    ``requests.Timeout`` lets the existing "park the provider and move on"
+    branch handle it.
+    """
+
+
 class ProviderAccessError(RuntimeError):
     """
     The provider account is not entitled to the requested model.
@@ -368,6 +381,15 @@ class LLMClient:
     AUTH_PARK_S = 3600.0
     TIMEOUT_PARK_S = 300.0
 
+    # Wall-clock cap for a single streamed request. A read timeout only fires
+    # when the socket goes silent, but a reasoning model that emits one
+    # thinking token every few seconds keeps it alive indefinitely: TokenRouter
+    # free DeepSeek held a stage for hours this way. The cap turns that into a
+    # normal timeout, so the provider is parked and the chain moves on. 900 s
+    # leaves room for a legitimate 6k-token stage plus thinking, while still
+    # bounding a stage that would otherwise never return.
+    STREAM_DEADLINE_S = 900.0
+
     def __init__(self, config: Optional[APIConfig] = None) -> None:
         self.config = config or APIConfig()
 
@@ -576,7 +598,7 @@ class LLMClient:
         )
 
         if response.status_code == 200:
-            return self._consume_stream(response)
+            return self._consume_stream(response, self.STREAM_DEADLINE_S)
 
         full_body = response.text
         body = full_body[:300].replace("\n", " ")
@@ -595,7 +617,7 @@ class LLMClient:
                 verify=provider.verify,
             )
             if response.status_code == 200:
-                return self._consume_stream(response)
+                return self._consume_stream(response, self.STREAM_DEADLINE_S)
             full_body = response.text
             body = full_body[:300].replace("\n", " ")
             error_code, error_reason = self._parse_error_meta(full_body)
@@ -714,6 +736,7 @@ class LLMClient:
     @staticmethod
     def _consume_stream(
         response: requests.Response,
+        deadline_s: float = 900.0,
     ) -> tuple[str, Optional[str], bool, int, bool]:
         """
         Drain an SSE stream, returning:
@@ -725,6 +748,11 @@ class LLMClient:
         ``reasoning_content`` (reasoning models such as DeepSeek), which is
         relevant when the visible ``content`` is empty because the token
         budget was consumed by thinking.
+
+        ``deadline_s`` bounds the whole drain by wall-clock time. Without it a
+        provider that trickles reasoning tokens keeps the socket from ever
+        timing out; ``StreamDeadlineExceeded`` is a ``requests.Timeout`` so the
+        caller parks the provider and falls through to the next tier.
         """
         collected: list[str] = []
         finish_reason: Optional[str] = None
@@ -732,10 +760,20 @@ class LLMClient:
         saw_reasoning = False
         chunk_count = 0
         usage_tokens: Optional[int] = None
+        started = time.monotonic()
 
         for line in response.iter_lines():
             if not line:
                 continue
+
+            elapsed = time.monotonic() - started
+            if elapsed > deadline_s:
+                response.close()
+                raise StreamDeadlineExceeded(
+                    f"stream exceeded its {deadline_s:.0f}s wall-clock deadline "
+                    f"after {elapsed:.0f}s ({len(collected)} content chunks, "
+                    f"{'reasoning only' if saw_reasoning and not collected else 'partial content'})"
+                )
 
             decoded = line.decode("utf-8", errors="replace")
             if not decoded.startswith("data: "):
