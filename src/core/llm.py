@@ -38,6 +38,7 @@ from src.config.settings import (
     _resolve_catalog_providers,
     _resolve_fallback_api_key,
     _resolve_freellmapi_api_key,
+    _resolve_polza_api_key,
 )
 from src.core.gigachat import (
     GigaChatAuthError,
@@ -180,19 +181,41 @@ def build_providers(config: APIConfig) -> list[_Provider]:
     Build the ordered provider chain for ``config``.
 
     Order (each tier is skipped when it has no key / is disabled):
-      1. Gemini models × keys (GEMINI_MODEL / GEMINI_MODELS / GEMINI_API_KEYS)
-      2. Built-in free cloud catalog (key-gated free tiers such as Groq /
-         NVIDIA / OpenRouter first, then keyless Pollinations / OVHcloud /
-         LLM7 / Kilo)
-      3. FreeLLMAPI — free multi-provider router (FREELLMAPI_API_KEY)
-      4. LLM_EXTRA_PROVIDERS — any extra OpenAI-compatible gateways
-      5. AgentRouter (AGENTROUTER_API_KEY)
-      6. Generic fallback (FALLBACK_API_KEY / ORCAROUTER_API_KEY)
+      1. Polza.AI — only for the local profile (LLM_PROFILE=local), leading
+         with DeepSeek V4.1 Flash 1017 so a workstation run does not depend on
+         a region-blocked provider
+      2. Gemini models × keys (GEMINI_MODEL / GEMINI_MODELS / GEMINI_API_KEYS)
+      3. Built-in free cloud catalog (GigaChat first for the cloud profile,
+         then the other key-gated free tiers, then keyless Pollinations /
+         OVHcloud / LLM7 / Kilo)
+      4. FreeLLMAPI — free multi-provider router (FREELLMAPI_API_KEY)
+      5. LLM_EXTRA_PROVIDERS — any extra OpenAI-compatible gateways
+      6. AgentRouter (AGENTROUTER_API_KEY)
+      7. Generic fallback (FALLBACK_API_KEY / ORCAROUTER_API_KEY)
 
     Separated from ``LLMClient.__init__`` so diagnostics can inspect (and
     probe) the exact chain a deployment would use.
     """
     providers: list[_Provider] = []
+
+    # 0) Local profile: Polza.AI leads. The public deployment leaves
+    # LLM_PROFILE unset, so it runs the cloud profile (Gemini Flash-Lite ->
+    # GigaChat) and never spends the Polza balance.
+    polza_key = _resolve_polza_api_key()
+    if config.profile == "local" and config.enable_polza and polza_key:
+        providers.append(
+            _Provider(
+                name="polza",
+                base_url=config.polza_base_url,
+                model=config.polza_model,
+                headers=_auth_headers(polza_key),
+                # DeepSeek V4.1 Flash emits hidden reasoning_content, so the
+                # visible answer needs a larger budget (x3, min 8000).
+                is_reasoning_model=True,
+                token_scale=3.0,
+                token_floor=8000,
+            )
+        )
 
     # 1) Primary: Gemini, ordered model-major — every key is tried for one
     # model before dropping to the next model, so the newest model is kept as
@@ -211,10 +234,11 @@ def build_providers(config: APIConfig) -> list[_Provider]:
                 )
             )
 
-    # 2) Built-in free cloud catalog: key-gated free tiers first (the most
-    # reliable), then the keyless endpoints that need no secret at all. This
-    # is what keeps a Streamlit Cloud deployment alive after Gemini's daily
-    # quota is exhausted — no self-hosting required.
+    # 2) Built-in free cloud catalog: GigaChat first (the agreed fallback for
+    # the cloud profile), then the other key-gated free tiers, then the
+    # keyless endpoints that need no secret at all. This is what keeps a
+    # Streamlit Cloud deployment alive after Gemini's daily quota is exhausted
+    # — no self-hosting required.
     catalog_entries = (
         _resolve_catalog_providers(
             config.blocked_countries, config.disabled_providers
@@ -263,8 +287,11 @@ def build_providers(config: APIConfig) -> list[_Provider]:
         )
     # User-provided free keys are far more reliable than the anonymous
     # tiers (per-IP quotas are shared on Streamlit Cloud), so they are tried
-    # first. ``sorted`` is stable, preserving CATALOG order within each group.
-    providers.extend(sorted(catalog_providers, key=lambda p: p.keyless))
+    # first. Within the keyed group GigaChat leads (the cloud fallback);
+    # ``sorted`` is stable, preserving CATALOG order otherwise.
+    providers.extend(
+        sorted(catalog_providers, key=lambda p: (p.keyless, p.name != "gigachat"))
+    )
 
     # 3) FreeLLMAPI: stacks many free provider tiers behind one endpoint and
     # fails over internally, which is what removes the hard Gemini quota
@@ -286,7 +313,7 @@ def build_providers(config: APIConfig) -> list[_Provider]:
             )
         )
 
-    # 4) User-defined OpenAI-compatible endpoints (OpenRouter, Groq, a second
+    # 5) User-defined OpenAI-compatible endpoints (OpenRouter, Groq, a second
     # FreeLLMAPI instance, ...). Explicit configuration outranks the legacy
     # built-in secondary.
     for extra in config.extra_provider_list:
@@ -302,7 +329,7 @@ def build_providers(config: APIConfig) -> list[_Provider]:
             )
         )
 
-    # 5) Secondary: AgentRouter (DeepSeek), after every Gemini attempt.
+    # 6) Secondary: AgentRouter (DeepSeek), after every Gemini attempt.
     agentrouter_key = _resolve_agentrouter_api_key()
     if agentrouter_key:
         providers.append(
@@ -317,7 +344,7 @@ def build_providers(config: APIConfig) -> list[_Provider]:
             )
         )
 
-    # 6) Fallback: OrcaRouter (or any gateway via FALLBACK_*).
+    # 7) Fallback: OrcaRouter (or any gateway via FALLBACK_*).
     fallback_key = _resolve_fallback_api_key()
     if config.enable_fallback and fallback_key:
         providers.append(

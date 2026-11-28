@@ -47,3 +47,7 @@ Thumbs.db
 # Models (if you ever add local models back)
 models/
 *.gguf
+
+# Thesis artifacts must never be committed from this repo
+DevOps_PromptEngineering.pdf
+DevOps_PromptEngineering.txt

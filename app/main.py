@@ -18,9 +18,9 @@ from pathlib import Path
 # Build marker: bump when shipping deploy-relevant changes. Visible in the
 # sidebar so it is immediately obvious whether the deployed code is current.
 APP_BUILD = (
-    "free-cloud-catalog v4 — Gemini → keyed free tiers (incl. GigaChat RU) → "
-    "keyless (auto-compacted) → FreeLLMAPI → extras → fallback; "
-    "post-stage schema validators"
+    "profile-chains v5 — cloud: Gemini 3.5 Flash-Lite → 3.1 Flash-Lite → "
+    "3.8 Flash → GigaChat RU → keyless; local: Polza.AI DeepSeek V4.1 Flash "
+    "1017; post-stage schema validators"
 )
 
 # Ensure the project root is importable regardless of launch directory

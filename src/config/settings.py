@@ -118,6 +118,11 @@ def _resolve_agentrouter_api_key() -> str:
     return _resolve_env_key("AGENTROUTER_API_KEY")
 
 
+def _resolve_polza_api_key() -> str:
+    """Resolve the Polza.AI key (POLZA_API_KEY). Optional, local profile only."""
+    return _resolve_env_key("POLZA_API_KEY")
+
+
 def _resolve_freellmapi_api_key() -> str:
     """
     Resolve the FreeLLMAPI unified key (FREELLMAPI_API_KEY). Optional.
@@ -359,6 +364,28 @@ class APIConfig(BaseModel):
     # is not supported"). Set ENABLE_GEMINI=false to run the chain entirely on
     # the free aggregators below (local dev, or when the quota is spent).
     enable_gemini: bool = os.getenv("ENABLE_GEMINI", "true").lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+    # --- Runtime profile: cloud (default) or local -------------------------
+    # The public Streamlit deployment is the *cloud* profile: Gemini Flash-Lite
+    # leads, GigaChat is the Russian fallback. A workstation run sets
+    # LLM_PROFILE=local and leads with Polza.AI's DeepSeek V4.1 Flash 1017.
+    profile: str = (os.getenv("LLM_PROFILE") or "cloud").strip().lower()
+
+    # --- Local profile: Polza.AI (OpenAI-compatible, works without a VPN) ---
+    # https://polza.ai/api/v1 serves DeepSeek V4.1 Flash 1017. Only used when
+    # LLM_PROFILE=local and POLZA_API_KEY is set, so the cloud app never
+    # accidentally spends the paid balance.
+    polza_base_url: str = as_chat_completions_url(
+        os.getenv("POLZA_BASE_URL") or "https://polza.ai/api/v1"
+    )
+    polza_model: str = (
+        os.getenv("POLZA_MODEL") or "deepseek/deepseek-v4.1-flash-1017"
+    )
+    enable_polza: bool = os.getenv("ENABLE_POLZA", "true").lower() not in (
         "0",
         "false",
         "no",

@@ -212,7 +212,19 @@ def score(run_dir: Path) -> dict:
     checks["remediation: dry-run"] = (has_dry_run, "yes" if has_dry_run else "no")
 
     warns = s4.count("WARNING") + s4.count("ВНИМАНИЕ")
-    checks["remediation: destructive"] = (warns > 0, f"{warns} marker(s)")
+    # A warning is required only when the script actually destroys something.
+    # A remediation that scales/patches and rolls back needs no scare banner;
+    # requiring one marked safe fixes as failures.
+    destructive = re.search(
+        r"\b(?:delete|drain|cordon|flushall|flushdb|shutdown|"
+        r"rm\s+-rf|drop\s+(?:table|database))\b",
+        s4,
+        re.I,
+    )
+    checks["remediation: destructive"] = (
+        warns > 0 or destructive is None,
+        f"{warns} marker(s), destructive={'yes' if destructive else 'no'}",
+    )
 
     audiences = 0
     for pattern in (
@@ -260,9 +272,17 @@ def score(run_dir: Path) -> dict:
     checks["postmortem: 9 sections"] = (sections >= 9, f"{sections}/9")
 
     dates = re.findall(r"\b20\d{2}-\d{2}-\d{2}\b", s6)
+    # Count rows in the Action Items section only: other tables (timeline,
+    # impact) also carry dates and previously inflated the count to 5 while
+    # the model had produced exactly the four requested SMART items.
+    action = re.search(
+        r"(?ims)^#{2,3}\s*(?:\d+\.\s*)?(?:action\s+items|пункты\s+действий)\b(.*?)(?=^#{2,3}\s|\Z)",
+        s6,
+    )
+    action_block = action.group(1) if action else s6
     rows = [
         ln
-        for ln in s6.splitlines()
+        for ln in action_block.splitlines()
         if ln.strip().startswith("|") and re.search(r"\b20\d{2}-\d{2}-\d{2}\b", ln)
     ]
     checks["postmortem: 4 SMART items"] = (

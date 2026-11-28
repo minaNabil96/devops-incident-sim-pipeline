@@ -51,7 +51,7 @@ license: mit
 
 The **DevOps Incident Simulation Pipeline** is a production-grade, multi-agent AI application that simulates the complete SRE incident lifecycle â€” from alert to blameless post-mortem. The system is orchestrated by **CrewAI**, with 7 specialized agents (Scenario Architect, Monitoring Simulator, SRE Mentor, RCA Analyst, Remediation Engineer, Incident Commander, Post-mortem Writer) each contributing a structured artifact to the incident narrative.
 
-Built on **Jinja2 prompt templating** and the **Google Gemini API (`gemini-3.5-flash-lite`, with `gemini-3.1-flash-lite` and `gemini-3.8-flash` as fallbacks)**, the pipeline enforces strict industry compliance: Alertmanager v4 JSON schemas, `production` namespace consistency, Google SRE blameless post-mortem format, and SMART action items. The interactive **Streamlit frontend** gives trainees a control panel, real-time agent execution logs, and a professional results dashboard.
+Built on **Jinja2 prompt templating** and two interchangeable run profiles. The public **Streamlit Cloud** deployment leads with **Google Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.8-flash`) and falls back to **GigaChat-2** (Sber), which works from Russia without a VPN. A workstation run sets `LLM_PROFILE=local` and leads with **DeepSeek V4.1 Flash 1017** (`deepseek/deepseek-v4.1-flash-1017`) through **Polza.AI**, an OpenAI-compatible router. The pipeline enforces strict industry compliance: Alertmanager v4 JSON schemas, `production` namespace consistency, Google SRE blameless post-mortem format, and SMART action items. The interactive **Streamlit frontend** gives trainees a control panel, real-time agent execution logs, and a professional results dashboard.
 
 The project achieves **100% structural compliance** with the academic paper *"Development of a set of prompt templates for simulation and response to incidents in DevOps"* (Saint Petersburg Electrotechnical University, 2026).
 
@@ -305,11 +305,14 @@ moves to the next provider on quota exhaustion, a bad key (401), a retired model
 (404) or an unreachable endpoint:
 
 ```
+0. Polza.AI (local only) POLZA_API_KEY, LLM_PROFILE=local
+   deepseek/deepseek-v4.1-flash-1017 — no VPN, used for the local run
 1. Gemini              GEMINI_API_KEY / GEMINI_API_KEYS
-   (every model × every key, model-major)
-2. Free cloud catalog  built in — free keys first, then keyless
-   ├─ keyed:    GROQ_API_KEY, TOKENROUTER_KEY (free DeepSeek V4.1 Flash),
-   │            GIGACHAT_AUTHORIZATION_KEY (RU),
+   (every model × every key, model-major; Flash-Lite leads)
+   gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3.8-flash
+2. Free cloud catalog  built in — GigaChat first, then other free keys, then keyless
+   ├─ keyed:    GIGACHAT_AUTHORIZATION_KEY (RU fallback),
+   │            GROQ_API_KEY, TOKENROUTER_KEY (free DeepSeek V4.1 Flash),
    │            OPENROUTER_API_KEY, NVIDIA_API_KEY,
    │            ZAI_API_KEY, COHERE_API_KEY, AXFORGE_API_KEY, GONKA_API_KEY,
    │            RUNCRATE_API_KEY, MODELSCOPE_API_KEY,
@@ -321,8 +324,10 @@ moves to the next provider on quota exhaustion, a bad key (401), a retired model
 6. Fallback            FALLBACK_API_KEY / ORCAROUTER_API_KEY
 ```
 
-`ENABLE_GEMINI=false` starts the chain at the cloud catalog (needed where
-Gemini answers `400 User location is not supported`). Key-gated tiers are
+`LLM_PROFILE=local` is meant for a workstation `.env`; leave it unset on
+Streamlit Cloud so the public app runs the cloud chain and never spends the
+Polza balance. `ENABLE_GEMINI=false` starts the chain at the cloud catalog
+(needed where Gemini answers `400 User location is not supported`). Key-gated tiers are
 skipped when their key is absent, while the keyless tiers always join — so
 configuring a single free key is valid, and a deploy with no keys still has a
 best-effort chain.
@@ -346,8 +351,9 @@ separately because every Western tier geo-blocks Russia.
 
 | Provider | Key | Free allowance | Notes |
 |----------|-----|----------------|-------|
+| **Polza.AI** (local profile) | `POLZA_API_KEY` + `LLM_PROFILE=local` | pay-as-you-go account | **Local run only.** `deepseek/deepseek-v4.1-flash-1017` over an OpenAI-compatible endpoint — works from Russia without a VPN. Never added to the cloud chain |
 | **Groq** | `GROQ_API_KEY` | 200K tokens/day, 1,000 req/day | **Best first choice** — no credit card, enough for ~15–20 runs/day |
-| **TokenRouter** | `TOKENROUTER_KEY` | free `deepseek/deepseek-v4.1-flash` | OpenAI-compatible router, SSE. Tried before GigaChat because the free DeepSeek model follows the schemas far better than the small GigaChat tier. It is a **quality tier, not a speed tier**: thinking runs ~1.5–5k tokens, so one stage takes 1–3 min. `LLM_DISABLE_PROVIDERS=tokenrouter` restores the fast GigaChat-first order; `TOKENROUTER_MODEL` overrides the dated id when it moves |
+| **TokenRouter** | `TOKENROUTER_KEY` | free `deepseek/deepseek-v4.1-flash` | OpenAI-compatible router, SSE. The keyed catalog is sorted GigaChat-first, so TokenRouter is tried after the Russian fallback. It is a **quality tier, not a speed tier**: thinking runs ~1.5–5k tokens, so one stage takes 1–3 min. `LLM_DISABLE_PROVIDERS=tokenrouter` removes it; `TOKENROUTER_MODEL` overrides the dated id when it moves |
 | **GigaChat** (Sber, 🇷🇺) | `GIGACHAT_AUTHORIZATION_KEY` | **365M tokens / 12 months** (250M Lite + 40M Pro + 25M Max + 50M Ultra) | **The option that works from Russia** — no card, no VPN, 128K context, 8K output. OAuth token + bundled Russian Trusted Root CA |
 | NVIDIA NIM | `NVIDIA_API_KEY` | ~40 RPM | Developer signup (phone verification) |
 | OpenRouter | `OPENROUTER_API_KEY` | 50 req/day on `:free` models | 1,000 req/day after a one-time $10 top-up |
