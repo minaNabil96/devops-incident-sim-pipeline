@@ -224,9 +224,17 @@ def score(run_dir: Path) -> dict:
             audiences += 1
     checks["comms: 3 audiences"] = (audiences == 3, f"{audiences}/3")
 
-    # Word limits: models separate the three messages with a horizontal rule.
-    # If they do not, fall back to the document average over three messages.
-    parts = re.split(r"\n\s*-{3,}\s*\n", s5)
+    # Word limits: models separate the three messages with a horizontal rule
+    # or with a per-audience heading. Accept both, otherwise a heading-only
+    # layout is scored as one 300-word message even though each message is
+    # within its limit.
+    parts = re.split(
+        r"\n\s*-{3,}\s*\n"
+        r"|\n(?=#{2,3}\s*\[?(?:TECHNICAL|BUSINESS|EXECUTIVE|"
+        r"ТЕХНИЧЕСК|БИЗНЕС|РУКОВОДСТВ))",
+        s5,
+        flags=re.IGNORECASE,
+    )
     words = [len(p.split()) for p in parts if len(p.split()) > 15]
     if not words:
         words = [len(s5.split()) // 3]
