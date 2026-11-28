@@ -190,7 +190,7 @@ crew.kickoff()                        # CrewAI sequential orchestration
 â”‚   â””â”€â”€ pipeline.py               # Orchestrator: deterministic + CrewAI modes
 â”œâ”€â”€ app/main.py                   # Streamlit trainee frontend
 â”œâ”€â”€ certs/                        # Russian Trusted Root CA (GigaChat TLS)
-â”œâ”€â”€ tests/                        # 114 pytest tests (LLM chain, validators, renderer, pipeline)
+â”œâ”€â”€ tests/                        # 115 pytest tests (LLM chain, validators, renderer, pipeline)
 â”œâ”€â”€ Dockerfile                    # Multi-stage build for HF Spaces
 â”œâ”€â”€ .dockerignore
 â”œâ”€â”€ requirements.txt
@@ -329,8 +329,9 @@ best-effort chain.
 
 A provider that fails for a reason that cannot recover mid-run is **parked**
 for the rest of the session: quota exhaustion for 30 min, a rejected key /
-retired model / region block for 60 min, a silent stream (read timeout) for
-5 min. The next stage then starts at the provider that actually worked instead
+retired model / region block for 60 min, a silent stream (read timeout) or a
+stream that never ends (900 s wall-clock cap per request) for 5 min. The next
+stage then starts at the provider that actually worked instead
 of re-probing six dead Gemini slots before reaching GigaChat. A parked chain
 is never a dead end: if every provider is parked, the client sweeps them again.
 
@@ -500,9 +501,9 @@ pytest tests/ -v
 | `test_tools.py` | Alertmanager JSON, kubectl (global flags, pipelines, heredocs, manifest files), SMART validators, per-stage dispatch | 26 |
 | `test_renderer.py` | Jinja2 rendering (EN + RU sets), context injection, sanitizer | 7 |
 | `test_pipeline.py` | Stage orchestration, context chain, callbacks, reveal-guard, keyless context compaction, post-generation validation, CrewAI assembly | 20 |
-| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, reasoning-effort opt-in, diagnostics | 61 |
+| `test_llm.py` | Provider chain (Gemini → free cloud catalog → FreeLLMAPI → extras → AgentRouter → fallback), truncation recovery, error classification, GigaChat OAuth, provider parking, reasoning-effort opt-in, stream deadline, diagnostics | 62 |
 
-**114 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
+**115 tests.** The CrewAI assembly test needs the optional `requirements-full.txt`
 stack; everything else runs on `requirements.txt`. The suite blanks
 `_resolve_env_key`, so a real key in `.env` never changes the expected chain.
 
@@ -587,7 +588,7 @@ Your app is live at `https://<your-username>-devops-incident-sim-pipeline.hf.spa
 | `ProviderAccessError`: OrcaRouter free models not available | Link an established GitHub account in the OrcaRouter **profile settings** (newly created accounts do not qualify), or add credits |
 | `ProviderAccessError`: request exceeded the free-tier prompt cap | Free OrcaRouter requests cap prompt size; deep stages inject long context. Use the paid base model or shorten prior-stage context |
 | Gemini 400 `User location is not supported` | The Gemini API is unavailable in some regions. Run from a supported region (e.g. Streamlit Cloud), use a VPN, or set `ENABLE_GEMINI=false` to run on the cloud catalog |
-| long-generation timeout | Already handled — client streams via SSE with 300s timeout |
+| long-generation timeout | Already handled — the client streams via SSE with a 300 s read timeout and a 900 s wall-clock cap per request |
 | `<think>` tags in output | Already handled — regex sanitizer strips reasoning blocks |
 | Streamlit port in use | `streamlit run app/main.py --server.port=8502` |
 | CrewAI slow on free tier | Use deterministic mode (`run_simulation`) for demos |
